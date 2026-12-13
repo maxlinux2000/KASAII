@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "updated": "2026-12-13",
+  "_comment": "Catálogo de servidores MCP que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato de cada entrada: ver docs/catalogo.md.",
+  "servers": []
+}

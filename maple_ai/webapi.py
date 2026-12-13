@@ -1,0 +1,498 @@
+"""API de gestión para la WebUI (/api/admin/*): motor, servidor, modelos y ajustes.
+
+app.py llama a handle(method, path, query, body) y envía la respuesta como JSON.
+Las operaciones largas (compilar, descargar) se ejecutan como una única tarea en
+segundo plano cuyo progreso y registro consulta el navegador.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import threading
+import time
+import traceback
+from collections import deque
+from typing import Any, Callable, Optional
+
+from .i18n import _
+from . import __version__, catalog, i18n, engine, gguf, installer, legacy, mcpctl, models, server, session, shortcuts, updates, webui
+from .config import (DEFAULT_CONFIG_FILE, Paths, cpu_arch, load_config, os_name, save_config, settings)
+from .util import Cancelled, MapleError, Reporter, human_size
+
+# --------------------------------------------------------------------------- tareas
+
+class Job:
+    def __init__(self, title: str):
+        self.id = int(time.time() * 1000)
+        self.title = title
+        self.state = "running"        # running | done | error | cancelled
+        self.error: Optional[str] = None
+        self.lines: deque[str] = deque(maxlen=3000)
+        self.first = 0                # nº de la primera línea que sigue en el búfer
+        self.progress: Optional[dict] = None
+        self.started = time.time()
+        self.ended: Optional[float] = None
+        self.lock = threading.Lock()
+
+    def add(self, line: str) -> None:
+        with self.lock:
+            if len(self.lines) == self.lines.maxlen:
+                self.first += 1
+            self.lines.append(line)
+
+    def snapshot(self, since: int = 0) -> dict:
+        with self.lock:
+            total = self.first + len(self.lines)
+            start = max(since, self.first) - self.first
+            return {"id": self.id, "title": self.title, "state": self.state, "error": self.error,
+                    "progress": self.progress, "lines": list(self.lines)[start:], "next": total,
+                    "elapsed": round((self.ended or time.time()) - self.started, 1)}
+
+
+class JobReporter(Reporter):
+    def __init__(self, job: Job, answers: Optional[dict] = None):
+        super().__init__()
+        self.job = job
+        self.answers = answers or {}
+
+    def log(self, msg: str = "") -> None:
+        for line in str(msg).splitlines() or [""]:
+            self.job.add(line)
+
+    def progress(self, done, total, label=""):
+        self.job.progress = {"done": done, "total": total, "label": label,
+                             "text": f"{human_size(done)} / {human_size(total)}" if total else human_size(done)}
+
+    def progress_done(self):
+        self.job.progress = None
+
+    def confirm(self, question: str, default: bool = False) -> bool:
+        # En la web no se puede preguntar a mitad de tarea: las respuestas llegan con la petición
+        for key, ans in self.answers.items():
+            if key in question:
+                self.log(f"{question.splitlines()[0]} → {_('sí') if ans else _('no')}")
+                return ans
+        self.log(f"{question.splitlines()[0]} → {_('sí') if default else _('no')}")
+        return default
+
+
+_job: Optional[Job] = None
+_reporter: Optional[JobReporter] = None
+_job_lock = threading.Lock()
+
+
+def _start_job(title: str, fn: Callable[[JobReporter], None], answers: Optional[dict] = None) -> dict:
+    global _job, _reporter
+    with _job_lock:
+        if _job and _job.state == "running":
+            raise MapleError(_('Ya hay una tarea en curso: {title}', title=_job.title))
+        job = Job(title)
+        rep = JobReporter(job, answers)
+        _job, _reporter = job, rep
+
+    def run():
+        rep.log(f"━━━ {title} ━━━")
+        try:
+            fn(rep)
+            job.state = "done"
+            rep.log(_("✔ Terminado"))
+        except Cancelled:
+            job.state = "cancelled"
+            rep.log(_("Cancelado."))
+        except MapleError as e:
+            job.state, job.error = "error", str(e)
+            rep.log(f"❌ {e}")
+        except Exception as e:  # noqa: BLE001
+            job.state, job.error = "error", f"{type(e).__name__}: {e}"
+            rep.log(traceback.format_exc())
+        finally:
+            job.progress = None
+            job.ended = time.time()
+
+    threading.Thread(target=run, daemon=True, name="maple-job").start()
+    return {"job": job.snapshot()}
+
+
+# --------------------------------------------------------------------------- estado
+
+def _paths_cfg() -> tuple[Paths, dict]:
+    paths = Paths()
+    cfg = load_config(paths)
+    i18n.init(cfg)          # sigue al ajuste aunque se edite maple_config.json a mano
+    return paths, cfg
+
+
+def _model_row(ref: models.ModelRef, active_id: str, paths: Paths) -> dict:
+    part = ref.path.with_name(ref.path.name + ".part")
+    size = ref.path.stat().st_size if ref.path.is_file() else None
+    return {"id": ref.id, "kind": ref.kind, "label": ref.label, "alias": ref.alias, "notes": models.display_notes(ref.notes),
+            "size_hint": ref.size_hint or (human_size(size) if size else ""), "present": ref.present,
+            "partial": human_size(part.stat().st_size) if part.exists() else None,
+            "external": ref.url is None, "url": ref.url, "path": str(ref.path), "active": ref.id == active_id}
+
+
+_EDITABLE = {
+    "server": ("host", "port", "parallel_slots", "jinja", "cache_reuse", "reasoning_format"),
+    "runtime": ("threads", "context_size", "max_tokens", "device", "ngl", "n_cpu_moe"),
+    "sampling": ("temperature", "top_p", "top_k", "min_p"),
+    "session": ("engine_idle_minutes", "shutdown_minutes", "start_engine", "start_mcp"),
+}
+
+
+def state() -> dict:
+    paths, cfg = _paths_cfg()
+    s = settings(cfg)
+    e = engine.engine_info(paths, cfg)
+    st = server.status(paths, cfg)
+    ref = models.active_ref(cfg, paths, s)
+    active_id = ref.id
+    ecfg = cfg.get("engine", {})
+    return {
+        "version": __version__, "os": os_name(), "arch": cpu_arch(), "ia_dir": str(paths.base),
+        "engine": {"installed": e["installed"], "method": e.get("method"), "version": e.get("version"),
+                   "bin_dir": str(e["server"].parent) if e["installed"] else None,
+                   "default_method": engine.default_method(),
+                   "cfg": {"method": ecfg.get("method", "auto"), "source_repo": ecfg.get("source_repo", "upstream"),
+                           "version": ecfg.get("release_tag") or ecfg.get("ref") or ""}},
+        "server": {**{k: st[k] for k in ("health", "pid", "running", "port_busy", "api_url", "web_url")},
+                   "alias": s.alias_override or ref.alias, "device": server.effective_device(s, ref),
+                   "threads": s.threads},
+        "mcp": mcpctl.status(paths),
+        "mcp_root": str(paths.base / "MCP"),
+        "background_services": [s.as_dict() | {"restore": legacy.how_to_restore(s.as_dict())} for s in legacy.find(paths)],
+        "shortcuts": shortcuts.installed(),
+        "session": session.snapshot(),
+        "catalog": catalog.status(paths, cfg),
+        "update": updates.check(paths, cfg, network=False),
+        "legacy_service": st["legacy_service"],
+        "active": {"id": active_id, "label": ref.label, "present": ref.present},
+        "models": [_model_row(r, active_id, paths) for r in models.list_models(cfg, paths)],
+        "settings": {sec: {k: cfg.get(sec, {}).get(k) for k in keys} for sec, keys in _EDITABLE.items()},
+        "webui_port": webui.port(paths),
+        "language": language_state(cfg),
+        "job": _job.snapshot(since=1 << 60) if _job else None,
+    }
+
+
+def language_state(cfg: dict) -> dict:
+    sysl = i18n.system_language()
+    return {"setting": i18n.setting(cfg), "effective": i18n.resolve(cfg), "system": sysl,
+            "system_supported": sysl in i18n.SUPPORTED,
+            "choices": [{"code": c, "name": i18n.NAMES[c], "flag": i18n.FLAGS[c]} for c in i18n.SUPPORTED]}
+
+
+def save_language(body: dict) -> dict:
+    """Cambia el idioma de KASAII y reinicia los servidores MCP que arrancó KASAII, para que reciban el nuevo KASAII_LANG."""
+    value = str(body.get("language") or "auto").lower()
+    if value != "auto" and value not in i18n.SUPPORTED:
+        raise MapleError(i18n._("Idioma no válido: {v}", v=value))
+    paths, cfg = _paths_cfg()
+    old = i18n.resolve(cfg)
+    cfg.setdefault("kasaii", {})["language"] = value
+    save_config(paths, cfg)
+    new = i18n.init(cfg)
+    out: dict = {"ok": True, "language": language_state(cfg)}
+    running = [m["key"] for m in mcpctl.status(paths) if m.get("pid")]
+    if new != old and running and body.get("restart_mcp", True):
+        def job(rep):
+            for key in running:
+                mcpctl.stop(paths, key, rep)
+                try:
+                    mcpctl.start(paths, key, rep)
+                except MapleError as e:
+                    rep.warn(str(e).splitlines()[0])
+        out.update(_start_job(i18n._("Reiniciar los servidores MCP en el nuevo idioma"), job))
+    return out
+
+
+# --------------------------------------------------------------------------- ajustes
+
+def _defaults() -> dict:
+    return json.loads(DEFAULT_CONFIG_FILE.read_text(encoding="utf-8"))
+
+
+def _coerce(sec: str, key: str, v: Any) -> Any:
+    if v is None or (isinstance(v, str) and v.strip() == ""):
+        if (sec, key) in {("runtime", "threads"), ("runtime", "n_cpu_moe"), ("sampling", "top_k"),
+                          ("sampling", "min_p"), ("server", "cache_reuse"), ("server", "reasoning_format")}:
+            return None
+        return _defaults()[sec][key]
+    ints = {"port", "parallel_slots", "cache_reuse", "threads", "context_size", "max_tokens", "ngl", "n_cpu_moe",
+            "top_k", "engine_idle_minutes", "shutdown_minutes"}
+    floats = {"temperature", "top_p", "min_p"}
+    try:
+        if key in ints:
+            return int(v)
+        if key in floats:
+            return float(v)
+    except (TypeError, ValueError):
+        raise MapleError(_('Valor no válido para {key}: {v}', key=key, v=repr(v)))
+    if key in ("start_engine", "start_mcp"):
+        return v if isinstance(v, bool) else str(v).lower() in ("1", "true", "sí", "si", "yes", "on")
+    if key == "jinja":
+        return bool(v) if not isinstance(v, str) else v.lower() in ("1", "true", "sí", "si", "yes")
+    if key == "device":
+        if v not in ("auto", "cpu", "gpu"):
+            raise MapleError(_("device debe ser auto, cpu o gpu"))
+    if key == "reasoning_format" and v not in ("none", "auto", "deepseek", "deepseek-legacy"):
+        raise MapleError(_("reasoning_format: vacío, none, auto o deepseek"))
+    if key == "host" and v not in ("127.0.0.1", "0.0.0.0", "localhost", "::1"):
+        raise MapleError(_("host: 127.0.0.1 (solo este equipo) o 0.0.0.0 (toda la red)"))
+    return str(v)
+
+
+def save_settings(body: dict) -> dict:
+    paths, cfg = _paths_cfg()
+    new = copy.deepcopy(cfg)
+    for sec, keys in _EDITABLE.items():
+        for k, v in (body.get(sec) or {}).items():
+            if k in keys:
+                new.setdefault(sec, {})[k] = _coerce(sec, k, v)
+    port = new["server"]["port"]
+    if not 1024 <= port <= 65535:
+        raise MapleError(_("El puerto del motor debe estar entre 1024 y 65535."))
+    wport = body.get("webui_port")
+    if wport not in (None, ""):
+        wport = int(wport)
+        if not 1024 <= wport <= 65535 or wport == port:
+            raise MapleError(_("El puerto de la WebUI debe estar entre 1024 y 65535 y ser distinto del del motor."))
+        if wport != webui.port(paths):
+            webui.set_env(paths, "WEBUI_PORT", str(wport))
+    se = new.get("session", {})
+    if not 0 <= (se.get("engine_idle_minutes") or 0) <= 1440:
+        raise MapleError(_("Minutos de inactividad del motor: de 0 (nunca) a 1440."))
+    if se.get("shutdown_minutes") and not 2 <= se["shutdown_minutes"] <= 1440:
+        raise MapleError(_("Apagado sin pestañas abiertas: 0 (nunca) o de 2 a 1440 minutos."))
+    for k, rng in (("context_size", (512, 10_000_000)), ("max_tokens", (16, 1_000_000))):
+        if not rng[0] <= new["runtime"][k] <= rng[1]:
+            raise MapleError(_('{k} fuera de rango {rng}', k=k, rng=rng))
+    save_config(paths, new)
+    out: dict = {"ok": True, "webui_port_changed": wport not in (None, "") and wport != webui.port(paths)}
+    if body.get("restart") and server.status(paths, new)["running"]:
+        out.update(_start_job(_("Reiniciar el motor con los nuevos ajustes"), lambda rep: _restart(rep)))
+    return out
+
+
+def _restart(rep: Reporter) -> None:
+    paths, cfg = _paths_cfg()
+    server.stop(paths, cfg, rep)
+    time.sleep(1)
+    server.start(paths, cfg, rep)
+
+
+def save_engine_choice(body: dict) -> None:
+    paths, cfg = _paths_cfg()
+    e = cfg.setdefault("engine", {})
+    if body.get("method"):
+        e["method"] = body["method"]
+    if body.get("source_repo"):
+        e["source_repo"] = body["source_repo"]
+    if "version" in body:
+        v = (body.get("version") or "").strip() or None
+        meth = engine.resolve_method(cfg)
+        e["release_tag"] = v if meth == "prebuilt" else None
+        e["ref"] = v if meth == "source" else None
+    engine.resolve_method(cfg)  # valida
+    save_config(paths, cfg)
+
+
+# --------------------------------------------------------------------------- acciones
+
+def _sync(fn: Callable[[Reporter], Any]) -> dict:
+    """Acción corta: se ejecuta en el momento y devuelve su registro."""
+    lines: list[str] = []
+
+    class R(Reporter):
+        def log(self, msg=""):
+            lines.append(str(msg))
+    fn(R())
+    return {"ok": True, "log": lines}
+
+
+def handle(method: str, path: str, query: dict, body: dict) -> tuple[int, dict]:
+    try:
+        return 200, _route(method, path, query, body)
+    except MapleError as e:
+        return 400, {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return 500, {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]}
+
+
+def _route(method: str, path: str, query: dict, body: dict) -> dict:
+    sub = path[len("/api/admin"):] or "/"
+    if method == "GET":
+        if sub in ("/", "/state"):
+            return state()
+        if sub == "/heartbeat":
+            return session.heartbeat()
+        if sub == "/job":
+            since = int((query.get("since") or ["0"])[0])
+            return {"job": _job.snapshot(since) if _job else None}
+        if sub == "/model/info":
+            paths, cfg = _paths_cfg()
+            ref = models.ref_by_id(cfg, paths, (query.get("id") or [""])[0])
+            if not ref.path.is_file():
+                raise MapleError(_("El modelo no está descargado."))
+            try:
+                return {"summary": gguf.read_info(ref.path).summary(), "path": str(ref.path)}
+            except (gguf.GGUFError, OSError) as e:
+                raise MapleError(_('No se pudo leer: {e}', e=e))
+        raise MapleError(_('Ruta desconocida: {path}', path=path))
+
+    paths, cfg = _paths_cfg()
+    if sub == "/job/cancel":
+        if _reporter and _job and _job.state == "running":
+            _reporter.cancel_event.set()
+        return {"ok": True}
+
+    if sub == "/install":   # motor + modelo activo (la WebUI ya está instalada: es esta)
+        if body.get("method"):
+            save_engine_choice({"method": body["method"]})
+
+        def job(rep):
+            p, c = _paths_cfg()
+            installer.full_install(p, c, rep, download_model=True, gui=True, with_webui=False,
+                                   with_shortcuts=not shortcuts.installed())
+            if not server.status(p, c)["running"]:
+                server.start(p, c, rep)
+                session.touch_engine()
+        return _start_job(_("Instalar Maple (motor + modelo)"), job, {"servicio antiguo": True})
+
+    if sub == "/engine/install":
+        save_engine_choice(body)
+        return _start_job(_("Instalar / actualizar el motor llama.cpp"),
+                          lambda rep: engine.install_engine(*_paths_cfg(), rep, gui=True))
+
+    if sub == "/server/start":
+        session.clear_sleep()
+        session.touch_engine()
+        return _sync(lambda rep: server.start(paths, cfg, rep, wait=2.0))
+    if sub == "/server/stop":
+        session.clear_sleep()
+        return _sync(lambda rep: server.stop(paths, cfg, rep))
+    if sub == "/server/restart":
+        return _start_job(_("Reiniciar el motor"), _restart)
+
+    if sub == "/model/download":
+        ref = models.ref_by_id(cfg, paths, body.get("id") or "")
+        return _start_job(_('Descargar {label}', label=ref.label), lambda rep: models.ensure_model(ref, paths, rep))
+
+    if sub == "/model/use":
+        ref = models.set_active(cfg, paths, body.get("id") or "")
+        running = server.status(paths, cfg)["running"]
+        if ref.present and not running:
+            return {"ok": True}
+
+        def job(rep):
+            if not ref.present:
+                models.ensure_model(ref, paths, rep)
+            p, c = _paths_cfg()
+            if server.status(p, c)["running"]:
+                rep.log(_("Reiniciando el motor con el nuevo modelo…"))
+                _restart(rep)
+        return _start_job(_('Activar {label}', label=ref.label), job)
+
+    if sub == "/model/add":
+        source = (body.get("source") or "").strip()
+        alias = (body.get("alias") or "").strip() or None
+        use = bool(body.get("use"))
+        allow = bool(body.get("allow_non_ternary"))
+
+        def job(rep):
+            p, c = _paths_cfg()
+            models.add_custom(c, p, source, rep, alias=alias, activate=use)
+            p, c = _paths_cfg()
+            if use and server.status(p, c)["running"]:
+                rep.log(_("Reiniciando el motor con el nuevo modelo…"))
+                _restart(rep)
+        return _start_job(_("Añadir modelo ternario"), job, {"no parece un modelo ternario": allow,
+                                                         "Borrar el fichero descargado": True})
+
+    if sub == "/model/remove":
+        ref = models.ref_by_id(cfg, paths, body.get("id") or "")
+        if ref.kind == "maple":
+            models.delete_file(ref, paths)
+        else:
+            models.remove_custom(cfg, paths, ref.id, delete=bool(body.get("delete_file", True)) and ref.url is not None)
+        return {"ok": True}
+
+    if sub == "/settings":
+        return save_settings(body)
+    if sub == "/language":
+        return save_language(body)
+
+    if sub == "/mcp/start":
+        key = body.get("key")
+        return _start_job(_("Arrancar MCP {key}", key=key) if key else _("Arrancar los servidores MCP"),
+                          lambda rep: mcpctl.start(paths, key, rep) if key else mcpctl.start_all(paths, rep))
+    if sub == "/mcp/stop":
+        key = body.get("key")
+        if key:
+            return _sync(lambda rep: mcpctl.stop(paths, key, rep))
+        return _sync(lambda rep: mcpctl.stop_all(paths, rep))
+
+    if sub == "/services/disable":
+        names = set(body.get("names") or [])
+
+        def svc_job(rep):
+            p, _cfg = _paths_cfg()
+            for s in legacy.find(p):
+                if not names or s.name in names:
+                    legacy.disable(p, s, rep)
+                    if not s.own:
+                        rep.log("   " + _("para volver a activarlo:") + " " + legacy.how_to_restore(s.as_dict()))
+        return _start_job(_("Desactivar servicios en segundo plano"), svc_job)
+
+    if sub == "/shortcuts":
+        if body.get("remove"):
+            return _sync(lambda rep: shortcuts.remove(rep))
+        return _start_job(_("Crear iconos de escritorio y menú"), lambda rep: shortcuts.install(paths, rep))
+
+    if sub == "/catalog/refresh":
+        cat = catalog.load(paths, cfg, refresh=True)
+        updates.check(paths, cfg, force=True)
+        st = catalog.status(paths, cfg, cat)
+        if st.get("error"):
+            raise MapleError(_('No se pudo descargar el catálogo: {error}', error=st['error']))
+        return {"ok": True, "catalog": st}
+    if sub == "/catalog/seen":
+        catalog.mark_seen(paths, cfg)
+        return {"ok": True}
+    if sub == "/catalog/install":
+        sid = body.get("id") or ""
+        return _start_job(_('Instalar {sid} desde el catálogo', sid=sid),
+                          lambda rep: catalog.install(*_paths_cfg(), sid, rep))
+    if sub == "/catalog/uninstall":
+        sid = body.get("id") or ""
+        delete = bool(body.get("delete_data"))
+        return _start_job(_('Desinstalar {sid}', sid=sid), lambda rep: catalog.uninstall(*_paths_cfg(), sid, rep, delete_data=delete))
+    if sub == "/update":
+        return _start_job(_("Actualizar KASAII"), lambda rep: updates.apply(*_paths_cfg(), rep))
+
+    if sub == "/shutdown":
+        # se responde antes de apagar, para que la página pueda mostrar el aviso
+        threading.Timer(0.5, session.shutdown_all).start()
+        return {"ok": True}
+
+    raise MapleError(_('Ruta desconocida: {path}', path=path))
+
+
+# --------------------------------------------------------------------------- sesión (lo llama app.py)
+
+def session_boot(shutdown_cb: Callable[[], None]) -> None:
+    """Al abrirse la WebUI: arranca motor y MCP (tarea visible en la topbar) y el vigilante."""
+    session.start_watchdog(shutdown_cb, lambda: bool(_job and _job.state == "running"))
+    try:
+        _start_job(_("Arrancar KASAII"), session.boot_job)
+    except MapleError:
+        pass
+
+
+def wake_events():
+    """Para /api/chat: avisos mientras el motor se despierta."""
+    return session.wake_events()
+
+
+def chat_active():
+    return session.chat_active()
+

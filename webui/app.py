@@ -1,0 +1,2342 @@
+#!/usr/bin/env python3
+"""KASAII WebUI — http://127.0.0.1:9999 — chat + MCP (con sus interfaces web incrustadas) + gestión de modelos."""
+from __future__ import annotations
+
+import sys
+
+if sys.version_info < (3, 10):
+    sys.exit("KASAII WebUI necesita Python 3.10 o superior (tienes %d.%d)." % sys.version_info[:2])
+
+import html
+import itertools
+import base64
+import contextlib
+import json
+import os
+import re
+import socket
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+APP_DIR = Path(__file__).resolve().parent
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    """CLAVE=valor por línea. utf-8-sig: tolera el BOM que añade el Bloc de notas de Windows."""
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        out[k] = v
+    return out
+
+
+def _load_webui_env() -> None:
+    """webui.env (junto a app.py) da los ajustes en cualquier SO; las variables de entorno reales tienen prioridad."""
+    for k, v in _read_env_file(APP_DIR / "webui.env").items():
+        if k and v and k not in os.environ:
+            os.environ[k] = v
+
+
+_load_webui_env()
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("WEBUI_PORT", "9999"))
+IA_DIR = Path(os.environ.get("IA_DIR", Path.home() / "IA"))
+MCP_ROOT = IA_DIR / "MCP"
+_MAPLE_URL_FIXED = os.environ.get("MAPLE_URL") or None
+_MAPLE_MODEL_FIXED = os.environ.get("MAPLE_MODEL") or None
+_maple_cfg_cache: tuple = (None, None)
+
+
+def _maple_config() -> dict:
+    """$IA_DIR/maple_config.json (lo escribe KASAII); se relee solo si cambia."""
+    global _maple_cfg_cache
+    path = IA_DIR / "maple_config.json"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return {}
+    if _maple_cfg_cache[0] != mtime:
+        try:
+            _maple_cfg_cache = (mtime, json.loads(path.read_text(encoding="utf-8-sig")))
+        except (OSError, ValueError):
+            return _maple_cfg_cache[1] or {}
+    return _maple_cfg_cache[1] or {}
+
+
+def maple_url() -> str:
+    """URL de la API: MAPLE_URL (entorno/webui.env) o el host/puerto del motor en maple_config.json."""
+    if _MAPLE_URL_FIXED:
+        return _MAPLE_URL_FIXED
+    srv = _maple_config().get("server", {})
+    host = srv.get("host") or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    return f"http://{host}:{srv.get('port') or 10000}/v1"
+
+
+def maple_model() -> str:
+    """Nombre del modelo: MAPLE_MODEL o el alias del modelo activo del motor (Maple u otro ternario)."""
+    if _MAPLE_MODEL_FIXED:
+        return _MAPLE_MODEL_FIXED
+    cfg = _maple_config()
+    active = cfg.get("active_model") or "maple"
+    entry = (cfg.get("custom_models") or {}).get(active) or (cfg.get("models") or {}).get(active) or {}
+    return entry.get("alias") or ("maple-preview" if active == "maple" else active)
+
+_admin_mod = None
+_admin_err = ""
+
+
+def admin_api():
+    """Módulo de gestión de KASAII (motor, modelos, ajustes) o None si no está instalado."""
+    global _admin_mod, _admin_err
+    if _admin_mod is not None:
+        return _admin_mod
+    os.environ.setdefault("IA_DIR", str(IA_DIR))
+    cands = [os.environ.get("MAPLE_AI_HOME"), str(APP_DIR.parent), str(IA_DIR / "app"), os.environ.get("APPDIR")]
+    for c in cands:
+        if c and (Path(c) / "maple_ai" / "webapi.py").is_file():
+            if c not in sys.path:
+                sys.path.insert(0, c)
+            try:
+                import importlib
+                _admin_mod = importlib.import_module("maple_ai.webapi")
+                return _admin_mod
+            except Exception as e:  # noqa: BLE001
+                _admin_err = f"{type(e).__name__}: {e}"
+                return None
+    _admin_err = "No se encuentra KASAII (maple_ai) junto a la WebUI ni en IA_DIR/app."
+    return None
+
+
+# --------------------------------------------------------------------------- idioma
+# Español (el del código), inglés, francés e italiano. Ajuste «kasaii.language» de maple_config.json:
+# "auto" = idioma del sistema, y si no es uno de los cuatro (alemán, sueco…), inglés.
+UI_LANGS = ("es", "en", "fr", "it")
+I18N_DIR = APP_DIR / "i18n"
+_i18n_cache: dict = {}
+
+
+def _norm_lang(code) -> str:
+    c = str(code or "").strip().lower().replace("-", "_").split(".")[0].split("@")[0].split("_")[0]
+    return c if c.isalpha() and len(c) in (2, 3) else ""
+
+
+def _lang_file() -> Path:
+    return DATA_DIR / "language.txt"     # solo si la WebUI funciona sin KASAII (sin maple_config.json)
+
+
+def ui_lang_setting() -> str:
+    env = (os.environ.get("KASAII_LANGUAGE") or "").lower()
+    if env in UI_LANGS:
+        return env
+    cfg = _maple_config()
+    v = str((cfg.get("kasaii") or {}).get("language") or "").lower() if cfg else ""
+    if not cfg:
+        try:
+            v = _lang_file().read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            v = ""
+    return v if v in UI_LANGS else "auto"
+
+
+def system_lang() -> str:
+    mod = admin_api()
+    if mod is not None:
+        try:
+            return mod.i18n.system_language() or ""
+        except Exception:  # noqa: BLE001
+            pass
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        for part in (os.environ.get(var) or "").split(":"):
+            if _norm_lang(part) and part.upper() not in ("C", "POSIX"):
+                return _norm_lang(part)
+    try:
+        import locale
+        return _norm_lang(locale.getlocale()[0])
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def ui_lang() -> str:
+    s = ui_lang_setting()
+    if s != "auto":
+        return s
+    sl = system_lang()
+    return sl if sl in UI_LANGS else "en"
+
+
+def ui_dict(lang: str) -> dict:
+    """Diccionario de la WebUI (webui/i18n/<idioma>.json); el español no lo necesita."""
+    if lang == "es":
+        return {}
+    f = I18N_DIR / f"{lang}.json"
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return {}
+    hit = _i18n_cache.get(lang)
+    if not hit or hit[0] != mtime:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            d = {k: v for k, v in d.items() if not k.startswith("_") and isinstance(v, str) and v}
+        except (OSError, ValueError):
+            d = {}
+        hit = _i18n_cache[lang] = (mtime, d)
+    return hit[1]
+
+
+def _t(text: str, **kw) -> str:
+    """Traduce un texto de la WebUI escrito en español (mensajes que genera el servidor)."""
+    out = ui_dict(ui_lang()).get(text, text)
+    if kw:
+        try:
+            out = out.format(**kw)
+        except (KeyError, IndexError, ValueError):
+            out = text.format(**kw)
+    return out
+
+
+def lang_info() -> dict:
+    s = ui_lang_setting()
+    return {"setting": s, "effective": ui_lang(), "system": system_lang(),
+            "choices": [{"code": "es", "name": "Español", "flag": "🇪🇸"}, {"code": "en", "name": "English", "flag": "🇬🇧"},
+                        {"code": "fr", "name": "Français", "flag": "🇫🇷"}, {"code": "it", "name": "Italiano", "flag": "🇮🇹"}]}
+
+
+def _loc(value) -> str:
+    """Campo de mcp.json o del catálogo: «texto» o {"es": "…", "en": "…"}."""
+    if isinstance(value, dict):
+        for k in (ui_lang(), "en", "es"):
+            if value.get(k):
+                return str(value[k])
+        return next((str(v) for v in value.values() if v), "")
+    return "" if value is None else str(value)
+
+
+def page_html() -> bytes:
+    """La página con el idioma activo y SOLO su diccionario incrustado (sin peticiones extra ni parpadeo)."""
+    lang = ui_lang()
+    d = json.dumps(ui_dict(lang), ensure_ascii=False).replace("</", "<\\/")
+    return HTML.replace('<html lang="es">', f'<html lang="{lang}">', 1).replace("/*I18N_DICT*/{}", d, 1).encode()
+
+
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _urlopen(req, timeout=None):
+    """urlopen que NO usa el proxy del sistema para destinos locales (Windows y macOS lo leen del sistema)."""
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    host = (urlparse(url).hostname or "").lower()
+    kw = {} if timeout is None else {"timeout": timeout}
+    if host in ("localhost", "::1") or host.startswith("127.") or host.endswith(".localhost"):
+        return _NO_PROXY.open(req, **kw)
+    return urllib.request.urlopen(req, **kw)
+
+
+def _setup_console() -> None:
+    """Consola de Windows (cp1252/cp850) o pythonw.exe (sin stdout): evita que print() con tildes o «→» falle."""
+    if sys.stdout is None or sys.stderr is None or os.environ.get("WEBUI_LOG"):
+        path = Path(os.environ.get("WEBUI_LOG") or APP_DIR / "webui.log")
+        try:
+            if path.exists() and path.stat().st_size > 1_000_000:
+                path.replace(path.with_suffix(".log.old"))
+            log = open(path, "a", encoding="utf-8", buffering=1)
+        except OSError:
+            log = open(os.devnull, "w", encoding="utf-8")
+        sys.stdout = sys.stderr = log
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+# Cambia en cada arranque de la WebUI (y si se actualiza app.py): las pestañas viejas lo detectan y se recargan
+BOOT_ID = f"{int(time.time())}-{os.getpid()}-{int(Path(__file__).stat().st_mtime)}"
+
+
+def mcp_apps(probe: bool = True) -> list[dict[str, Any]]:
+    """Interfaces web propias de los servidores MCP («web_url» en su mcp.json), para incrustarlas.
+
+    Así cada servidor (p. ej. el RAG) trae su propia interfaz y la WebUI no tiene que copiarla:
+    lo que cambie en el servidor se ve aquí sin tocar app.py. El mapa no sale aquí porque tiene
+    su propio panel junto al chat. Solo se aceptan direcciones de este equipo.
+    """
+    apps: list[dict[str, Any]] = []
+    if not MCP_ROOT.is_dir():
+        return apps
+    maps_id = maps_config(False)["id"]
+    for cfg_path in sorted(MCP_ROOT.glob("*/mcp.json")):
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(data, dict) or data.get("enabled") is False:
+            continue
+        name = data.get("name") or cfg_path.parent.name
+        if name == maps_id or cfg_path.parent.name == "maps":
+            continue
+        setup = data.get("setup_url") or ""   # interfaz provisional de primera configuración
+        url = setup or data.get("web_url") or data.get("webui_url") or ""
+        if not url and cfg_path.parent.name == "rag":   # RAG antiguo: el puerto web solo está en config.env
+            env = _read_env_file(cfg_path.parent / "config.env")
+            if env.get("RAG_WEB_PORT"):
+                url = f"http://127.0.0.1:{env['RAG_WEB_PORT']}/"
+        if not url:
+            continue
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ("http", "https") or (u.hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+            continue
+        up = False
+        if probe:
+            try:
+                with socket.create_connection((u.hostname, u.port or 80), timeout=0.6):
+                    up = True
+            except OSError:
+                up = False
+        try:
+            rev = int(cfg_path.stat().st_mtime)   # el servidor reescribe mcp.json al arrancar
+        except OSError:
+            rev = 0
+        apps.append({"key": cfg_path.parent.name, "name": name, "rev": rev,
+                     "display_name": _loc(data.get("display_name")) or name,
+                     "description": _loc(data.get("description")),
+                     "icon": data.get("icon") or "", "web_url": url, "up": up, "setup": bool(setup)})
+    # primero lo que falta configurar, luego el RAG
+    apps.sort(key=lambda a: (not a["setup"], a["key"] != "rag", a["display_name"].lower()))
+    return apps
+
+
+def discover_mcp_servers() -> list[dict[str, Any]]:
+    servers: list[dict[str, Any]] = []
+    if not MCP_ROOT.is_dir():
+        return servers
+    for path in sorted(MCP_ROOT.iterdir()):
+        cfg_path = path / "mcp.json"
+        if not cfg_path.is_file():
+            continue
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if data.get("enabled") is False:
+            continue
+        name = data.get("name") or path.name
+        url = data.get("url") or ""
+        if not url and data.get("port"):
+            url = f"http://127.0.0.1:{data['port']}{data.get('path') or '/mcp'}"
+        if not url:
+            continue
+        servers.append({
+            "id": name, "name": name,
+            "display_name": _loc(data.get("display_name")) or name,
+            "description": _loc(data.get("description")),
+            "url": url, "transport": data.get("transport") or "streamable-http",
+            "auth": data.get("auth") or {"type": "none"}, "path": str(cfg_path),
+        })
+    return servers
+
+
+MAP_VIEW_TOOLS = {"show_on_map", "set_map_view", "add_map_markers"}
+
+
+def maps_config(probe: bool = True) -> dict[str, Any]:
+    """WebUI del servidor MCP de mapas: lee webui_url de ~/IA/MCP/maps/mcp.json."""
+    path = MCP_ROOT / "maps" / "mcp.json"
+    cfg: dict[str, Any] = {"configured": path.is_file(), "id": "maps", "path": str(path),
+                           "webui_url": "", "reachable": False}
+    if not path.is_file():
+        return cfg
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as e:
+        cfg["error"] = f"mcp.json ilegible: {e}"
+        return cfg
+    cfg["id"] = data.get("name") or "maps"
+    url = str(data.get("webui_url") or "").rstrip("/")
+    if not url:   # sin webui_url: convención «MCP en N, WebUI en N+1»
+        mp = urlparse(data.get("url") or "")
+        url = f"http://{mp.hostname or '127.0.0.1'}:{(mp.port + 1) if mp.port else 10009}"
+        cfg["derived"] = True
+    cfg.update(webui_url=url, embed_url=url + "/?embed=1", cors_origins=data.get("cors_origins") or [])
+    if probe:
+        try:
+            req = urllib.request.Request(cfg["embed_url"], headers={"User-Agent": "MapleWebUI"})
+            with _urlopen(req, timeout=1.5) as r:
+                cfg["reachable"] = r.status < 500
+                xfo = (r.headers.get("X-Frame-Options") or "").upper()
+                csp = r.headers.get("Content-Security-Policy") or ""
+                if xfo in ("DENY", "SAMEORIGIN") or "frame-ancestors" in csp:
+                    cfg["frame_warning"] = _t("La WebUI del mapa envía X-Frame-Options/frame-ancestors ({h}) y el navegador puede negarse a incrustarla.",
+                                             h=xfo or csp[:80])
+        except Exception as e:
+            cfg["error"] = str(e)
+    return cfg
+
+
+# ── Datos de la WebUI: conversaciones y style.css ───────────────────────────
+DATA_DIR = Path(os.environ.get("WEBUI_DATA") or APP_DIR)
+CHATS_DIR = DATA_DIR / "chats"
+STYLE_PATH = DATA_DIR / "style.css"
+STYLE_VERSION = 4
+_CHAT_ID = re.compile(r"[a-z0-9]{6,40}")
+_chat_meta: dict[str, tuple[int, int, dict]] = {}
+_chat_lock = threading.Lock()
+_SEND_NUM_CTX = True
+
+
+def ensure_style_css() -> None:
+    """Exporta el CSS por defecto a style.css (solo si no existe; nunca pisa tus cambios)."""
+    try:
+        if not STYLE_PATH.exists():
+            STYLE_PATH.write_text(DEFAULT_CSS, encoding="utf-8")
+            print(f"  style.css: creado en {STYLE_PATH} (edítalo y recarga la página)")
+        elif f"maple-webui-style: {STYLE_VERSION}" not in STYLE_PATH.read_text(encoding="utf-8-sig", errors="replace"):
+            ref = STYLE_PATH.with_name("style.default.css")
+            ref.write_text(DEFAULT_CSS, encoding="utf-8")
+            print(f"  style.css: tu versión es antigua; CSS actual de referencia en {ref}")
+    except OSError as e:
+        print(f"  style.css: no se pudo escribir ({e}); se usa el CSS integrado")
+
+
+def chat_list() -> list[dict]:
+    out = []
+    if CHATS_DIR.is_dir():
+        for p in CHATS_DIR.glob("*.json"):
+            if not _CHAT_ID.fullmatch(p.stem):
+                continue
+            try:
+                st = p.stat()
+                c = _chat_meta.get(p.stem)
+                if not c or c[0] != st.st_mtime_ns or c[1] != st.st_size:
+                    d = json.loads(p.read_text(encoding="utf-8-sig"))
+                    meta = {"id": p.stem, "title": str(d.get("title") or "Chat")[:80],
+                            "updated": d.get("updated") or st.st_mtime, "n": len(d.get("messages") or [])}
+                    c = _chat_meta[p.stem] = (st.st_mtime_ns, st.st_size, meta)
+                out.append(c[2])
+            except (OSError, ValueError):
+                continue
+    return sorted(out, key=lambda x: x["updated"], reverse=True)
+
+
+def chat_get(cid: str):
+    if not _CHAT_ID.fullmatch(cid):
+        return None
+    try:
+        return json.loads((CHATS_DIR / f"{cid}.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def chat_put(cid: str, data: dict) -> None:
+    if not _CHAT_ID.fullmatch(cid) or not isinstance(data.get("messages"), list):
+        raise ValueError("chat inválido")
+    obj = {"id": cid, "title": str(data.get("title") or "Chat")[:80], "created": data.get("created") or time.time(),
+           "updated": time.time(), "messages": data["messages"]}
+    with _chat_lock:
+        CHATS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CHATS_DIR / f".{cid}.tmp"
+        tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        for i in range(5):
+            try:
+                os.replace(tmp, CHATS_DIR / f"{cid}.json")
+                break
+            except PermissionError:
+                if i == 4:
+                    raise
+                time.sleep(0.05 * (i + 1))
+
+
+def chat_delete(cid: str) -> bool:
+    if not _CHAT_ID.fullmatch(cid):
+        return False
+    with _chat_lock:
+        try:
+            (CHATS_DIR / f"{cid}.json").unlink()
+            _chat_meta.pop(cid, None)
+            return True
+        except OSError:
+            return False
+
+
+def _est_tokens(msgs, tools=None) -> int:
+    n = sum(len(str(m.get("content") or "")) // 3 + 8 + len(json.dumps(m.get("tool_calls") or "")) // 3 for m in msgs)
+    return n + (len(json.dumps(tools)) // 3 if tools else 0)
+
+
+def fit_context(messages, tools, num_ctx: int, max_tokens: int):
+    """Recorta los mensajes más antiguos (nunca el último turno de usuario) para que quepan en num_ctx."""
+    msgs, dropped = list(messages), 0
+    budget = num_ctx - max_tokens
+    users = [k for k, m in enumerate(msgs) if m["role"] == "user"]
+    if not users:
+        return msgs, 0
+    while _est_tokens(msgs, tools) > budget:
+        last_user = max(k for k, m in enumerate(msgs) if m["role"] == "user")
+        i = next((k for k, m in enumerate(msgs) if m["role"] != "system"), None)
+        if i is None or i >= last_user:
+            break
+        del msgs[i]
+        dropped += 1
+        last_user -= 1
+        while i < last_user and msgs[i]["role"] != "user":   # que el historial empiece por un turno de usuario
+            del msgs[i]
+            dropped += 1
+            last_user -= 1
+    return msgs, dropped
+
+
+# ── HTTP / MCP ──────────────────────────────────────────────────────────────
+MAX_TOOL_CHARS = 12000
+_rpc_id = itertools.count(1)
+_mcp_sessions: dict[str, str | None] = {}
+_tools_cache: dict[str, tuple[float, list]] = {}
+_lock = threading.Lock()
+UA = "Mozilla/5.0 (X11; Linux x86_64) MapleWebUI/0.3"
+
+
+def _parse_rpc(raw: str):
+    """Acepta JSON plano o SSE (cualquier orden de líneas event:/data:)."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    if raw.startswith(("event:", "data:", "id:", ":")):
+        msgs = []
+        for line in raw.splitlines():
+            if line.startswith("data:"):
+                try:
+                    msgs.append(json.loads(line[5:].strip()))
+                except json.JSONDecodeError:
+                    pass
+        for m in msgs:
+            if isinstance(m, dict) and ("result" in m or "error" in m):
+                return m
+        return msgs[0] if msgs else None
+    return json.loads(raw)
+
+
+def _http_json(url, payload=None, method="POST", timeout=60.0, headers=None, want_headers=False):
+    body = None if payload is None else json.dumps(payload).encode()
+    # el idioma de KASAII viaja en cada llamada: el servidor puede responder en él sin reiniciarse
+    lang = ui_lang()
+    h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+         "Accept-Language": lang, "X-Kasaii-Lang": lang}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=body, method=method, headers=h)
+    with _urlopen(req, timeout=timeout) as resp:
+        data = _parse_rpc(resp.read().decode("utf-8", "replace"))
+        return (data, resp.headers) if want_headers else data
+
+
+def _mcp_auth(server) -> dict:
+    """Cabecera Authorization para servidores con auth bearer (mcp.json: {"type":"bearer","token_env":...}).
+    El token se toma del entorno o, si no, de los .env de la carpeta del servidor (p. ej. mcp-office.env)."""
+    auth = server.get("auth") or {}
+    if (auth.get("type") or "").lower() != "bearer":
+        return {}
+    key = auth.get("token_env") or ""
+    token = os.environ.get(key) if key else None
+    if not token and key and server.get("path"):
+        for envf in sorted(Path(server["path"]).parent.glob("*.env")):
+            try:
+                for line in envf.read_text(encoding="utf-8-sig").splitlines():
+                    k, _, v = line.strip().partition("=")
+                    if k.strip() == key and v.strip():
+                        token = v.strip().strip('"').strip("'")
+                        break
+            except OSError:
+                continue
+            if token:
+                break
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _mcp_init(server) -> str | None:
+    """Handshake MCP (initialize + initialized); devuelve Mcp-Session-Id si el servidor lo usa."""
+    url = server["url"]
+    with _lock:
+        if url in _mcp_sessions:
+            return _mcp_sessions[url]
+    try:
+        _, h = _http_json(url, {"jsonrpc": "2.0", "id": next(_rpc_id), "method": "initialize",
+                                "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                                           "clientInfo": {"name": "kasaii-webui", "version": "0.4"}}},
+                          timeout=8, want_headers=True, headers=_mcp_auth(server))
+    except urllib.error.HTTPError:
+        h = None                      # servidor sin handshake: se usa sin sesión
+    except Exception:
+        return None                   # caído: no cachear
+    sid = h.get("Mcp-Session-Id") if h else None
+    if sid:
+        try:
+            _http_json(url, {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                       timeout=8, headers={"Mcp-Session-Id": sid, **_mcp_auth(server)})
+        except Exception:
+            pass
+    with _lock:
+        _mcp_sessions[url] = sid
+    return sid
+
+
+def _mcp_rpc(server, method, params=None, timeout=30.0):
+    for attempt in (0, 1):
+        sid = _mcp_init(server)
+        hdr = {**({"Mcp-Session-Id": sid} if sid else {}), **_mcp_auth(server)}
+        try:
+            return _http_json(server["url"], {"jsonrpc": "2.0", "id": next(_rpc_id), "method": method,
+                                              "params": params or {}}, timeout=timeout, headers=hdr)
+        except urllib.error.HTTPError as e:
+            if attempt == 0 and sid and e.code in (400, 404):   # sesión caducada
+                with _lock:
+                    _mcp_sessions.pop(server["url"], None)
+                continue
+            raise
+
+
+def mcp_list_tools(server):
+    c = _tools_cache.get(server["url"])
+    if c and time.time() - c[0] < 30:
+        return c[1]
+    try:
+        data = _mcp_rpc(server, "tools/list", timeout=8)
+    except Exception as e:
+        return [{"_error": str(e)}]
+    tools = ((data or {}).get("result") or {}).get("tools") or []
+    _tools_cache[server["url"]] = (time.time(), tools)
+    return tools
+
+
+def mcp_call_tool(server, name, arguments):
+    try:
+        data = _mcp_rpc(server, "tools/call", {"name": name, "arguments": arguments or {}}, timeout=90)
+        if not isinstance(data, dict):
+            return str(data)
+        if "error" in data:
+            return f"MCP error: {data['error']}"
+        result = data.get("result") or {}
+        parts = []
+        for c in result.get("content") or []:
+            if isinstance(c, dict):
+                parts.append(c.get("text") if c.get("type", "text") == "text" else f"[{c.get('type')}]")
+            else:
+                parts.append(str(c))
+        text = "\n".join(p for p in parts if p).strip()
+        if not text and result.get("structuredContent") is not None:
+            text = json.dumps(result["structuredContent"], ensure_ascii=False)
+        return (f"[tool error] {text}" if result.get("isError") else text) or json.dumps(result, ensure_ascii=False)
+    except Exception as e:
+        return f"MCP call failed: {e}"
+
+
+# ── Búsqueda web ────────────────────────────────────────────────────────────
+WEB_TOOL = {"type": "function", "function": {
+    "name": "web_search",
+    "description": "Busca en internet. Úsala para información reciente o que no conozcas con certeza.",
+    "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Consulta de búsqueda"}},
+                   "required": ["query"]}}}
+
+
+def _fetch(url, timeout=15.0, headers=None):
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("Solo http/https")
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+    with _urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _strip(s: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+
+
+def _ddg(q: str, n: int) -> list[dict]:
+    page = _fetch("https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q}))
+    out = []
+    for b in re.split(r'(?=<a[^>]*class="result__a")', page)[1:]:
+        m = re.search(r'href="([^"]+)"[^>]*>(.*?)</a>', b, re.S)
+        if not m:
+            continue
+        href = html.unescape(m.group(1))
+        if href.startswith("//"):
+            href = "https:" + href
+        u = parse_qs(urlparse(href).query).get("uddg")
+        url = u[0] if u else href
+        if "duckduckgo.com/y.js" in url:      # anuncios
+            continue
+        s = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', b, re.S)
+        out.append({"title": _strip(m.group(2)), "url": url, "snippet": _strip(s.group(1)) if s else ""})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _json_results(data, n: int) -> list[dict]:
+    items = data if isinstance(data, list) else None
+    if items is None and isinstance(data, dict):
+        for k in ("results", "items", "organic", "organic_results"):
+            if isinstance(data.get(k), list):
+                items = data[k]
+                break
+        if items is None and isinstance(data.get("web"), dict):
+            items = data["web"].get("results")
+    out = []
+    for it in (items or [])[:n]:
+        if isinstance(it, dict):
+            out.append({"title": str(it.get("title") or it.get("name") or ""),
+                        "url": str(it.get("url") or it.get("link") or it.get("href") or ""),
+                        "snippet": str(it.get("content") or it.get("snippet") or it.get("description") or "")})
+    return out
+
+
+def web_search(query: str, engine: str | None, n: Any) -> str:
+    """engine: 'duckduckgo' (defecto) | URL de SearXNG | plantilla con {q} (y opcional {n}) que devuelva JSON."""
+    engine = (engine or "").strip()
+    try:
+        n = max(1, min(int(n or 3), 20))
+    except (TypeError, ValueError):
+        n = 3
+    jh = {"Accept": "application/json"}
+    if engine.lower() in ("", "duckduckgo", "ddg"):
+        res = _ddg(query, n)
+    elif "{q}" in engine:
+        url = engine.replace("{q}", urllib.parse.quote(query)).replace("{n}", str(n))
+        res = _json_results(json.loads(_fetch(url, headers=jh)), n)
+    elif engine.lower().startswith(("http://", "https://")):
+        base = engine.rstrip("/")
+        if not base.endswith("/search"):
+            base += "/search"
+        url = base + "?" + urllib.parse.urlencode({"q": query, "format": "json"})
+        res = _json_results(json.loads(_fetch(url, headers=jh)), n)
+    else:
+        raise ValueError(f"Motor no válido: {engine!r}")
+    if not res:
+        return "Sin resultados."
+    return "\n\n".join(f"{i}. {r['title']}\n{r['url']}\n{r['snippet']}".strip() for i, r in enumerate(res, 1))
+
+
+# ── Maple (streaming) ───────────────────────────────────────────────────────
+class ThinkSplitter:
+    """Separa <think>…</think> del contenido en streaming (tolera etiquetas partidas entre chunks)."""
+    OPEN = re.compile(r"<think(?:ing)?\b[^>]*>", re.I)
+    CLOSE = re.compile(r"</think(?:ing)?\s*>", re.I)
+
+    def __init__(self):
+        self.buf, self.in_think = "", False
+
+    def feed(self, text: str, final: bool = False) -> list[tuple[str, str]]:
+        self.buf += text
+        out: list[tuple[str, str]] = []
+        while True:
+            m = (self.CLOSE if self.in_think else self.OPEN).search(self.buf)
+            kind = "thinking" if self.in_think else "content"
+            if m:
+                if self.buf[:m.start()]:
+                    out.append((kind, self.buf[:m.start()]))
+                self.buf = self.buf[m.end():]
+                self.in_think = not self.in_think
+                continue
+            keep = 0
+            if not final:
+                i = self.buf.rfind("<")
+                if i != -1 and len(self.buf) - i <= 16 and ">" not in self.buf[i:]:
+                    keep = len(self.buf) - i
+            emit = self.buf[:len(self.buf) - keep]
+            if emit:
+                out.append((kind, emit))
+            self.buf = self.buf[len(self.buf) - keep:]
+            return out
+
+
+def maple_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ctx=None):
+    """Genera eventos {'type': 'thinking'|'content', 'text'} y al final {'type': 'end', ...}."""
+    global _SEND_NUM_CTX
+    payload = {"model": maple_model(), "messages": messages, "temperature": temperature,
+               "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True}}
+    if tools:
+        payload["tools"], payload["tool_choice"] = tools, "auto"
+    if num_ctx and _SEND_NUM_CTX:
+        payload["num_ctx"] = num_ctx   # pista para servidores que la admiten (Ollama…); si la rechazan, se reintenta sin ella
+
+    def mk_req():
+        return urllib.request.Request(maple_url().rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
+                                      headers={"Content-Type": "application/json", "Accept": "text/event-stream"}, method="POST")
+    split, content, calls, usage = ThinkSplitter(), [], {}, {}
+    chunks, t_first, t_req = 0, None, time.perf_counter()
+
+    def consume(delta: dict) -> list[dict]:
+        nonlocal chunks, t_first
+        evs = []
+        r = delta.get("reasoning_content") or delta.get("reasoning")
+        if r:
+            evs.append({"type": "thinking", "text": r})
+        if delta.get("content"):
+            for kind, t in split.feed(delta["content"]):
+                evs.append({"type": kind, "text": t})
+        for ev in evs:
+            if ev["type"] == "content":
+                content.append(ev["text"])
+        if evs:
+            chunks += 1
+            t_first = t_first or time.perf_counter()
+        for pos, tc in enumerate(delta.get("tool_calls") or []):
+            a = calls.setdefault(tc.get("index", pos), {"id": "", "name": "", "arguments": ""})
+            fn = tc.get("function") or {}
+            a["id"] = tc.get("id") or a["id"]
+            a["name"] += fn.get("name") or ""
+            if isinstance(fn.get("arguments"), str):
+                a["arguments"] += fn["arguments"]
+            elif fn.get("arguments") is not None:
+                a["arguments"] = json.dumps(fn["arguments"])
+        return evs
+
+    try:
+        resp = _urlopen(mk_req(), timeout=600)
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 422) and "num_ctx" in payload:
+            _SEND_NUM_CTX = False
+            payload.pop("num_ctx")
+            resp = _urlopen(mk_req(), timeout=600)
+        else:
+            raise
+    try:
+        seen_sse, fallback = False, []
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            if not line.startswith("data:"):
+                if not seen_sse and len(fallback) < 5000:
+                    fallback.append(line)
+                continue
+            seen_sse = True
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            usage = obj.get("usage") or usage
+            ch = obj.get("choices") or []
+            if ch:
+                yield from consume(ch[0].get("delta") or {})
+        if not seen_sse and fallback:       # el servidor ignoró stream=true
+            try:
+                obj = json.loads("".join(fallback))
+                usage = obj.get("usage") or usage
+                yield from consume(((obj.get("choices") or [{}])[0]).get("message") or {})
+            except (json.JSONDecodeError, AttributeError):
+                pass
+    finally:
+        resp.close()
+    for kind, t in split.feed("", final=True):
+        if kind == "content":
+            content.append(t)
+        yield {"type": kind, "text": t}
+    tcs = []
+    for i in sorted(calls):
+        c = calls[i]
+        if c["name"]:
+            tcs.append({"id": c["id"] or f"call_{int(time.time() * 1000)}_{i}", "name": c["name"], "arguments": c["arguments"]})
+    now = time.perf_counter()
+    yield {"type": "end", "content": "".join(content), "tool_calls": tcs, "usage": usage,
+           "completion_tokens": usage.get("completion_tokens") or chunks,
+           "gen_s": (now - t_first) if t_first else 0.0, "ttft": (t_first - t_req) if t_first else None}
+
+
+def _safe(s: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", s)[:64]
+
+
+def build_openai_tools(servers, with_web=False):
+    tools, routing = [], {}
+    if with_web:
+        tools.append(WEB_TOOL)
+        routing["web_search"] = {"web": True}
+    for srv in servers:
+        for t in mcp_list_tools(srv):
+            if not isinstance(t, dict) or t.get("_error") or not t.get("name"):
+                continue
+            name = t["name"]
+            full = _safe(name if len(servers) == 1 else f"{srv['id']}__{name}")
+            if full in routing:
+                full = _safe(f"{srv['id']}__{name}")
+            if full in routing:
+                continue
+            schema = t.get("inputSchema") or t.get("input_schema") or {"type": "object", "properties": {}}
+            tools.append({"type": "function", "function": {
+                "name": full, "description": (t.get("description") or name)[:500], "parameters": schema}})
+            routing[full] = {"server": srv, "tool": name}
+    return tools, routing
+
+
+def _run_tool(route, name, args, web):
+    if not route:
+        return f"Unknown tool: {name}"
+    if route.get("web"):
+        q = str(args.get("query") or "").strip()
+        if not q:
+            return "web_search: falta 'query'."
+        try:
+            return web_search(q, web.get("engine"), web.get("n"))
+        except Exception as e:
+            return f"web_search error: {e}"
+    return mcp_call_tool(route["server"], route["tool"], args)
+
+
+def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384):
+    """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done)."""
+    t_start = time.perf_counter()
+    web = web or {}
+    try:
+        by_id = {s["id"]: s for s in discover_mcp_servers()}
+        tools, routing = build_openai_tools([by_id[i] for i in enabled_ids if i in by_id], bool(web.get("enabled")))
+        messages = list(messages)
+        maps_id = maps_config(False)["id"]
+        notes = [_t("Responde en el idioma en que escribe el usuario.")]
+        if web.get("enabled"):
+            notes.append(_t("Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera "
+                            "información actual o que no conozcas con certeza, y cita las URLs. Hoy es {d}.",
+                            d=time.strftime('%Y-%m-%d')))
+        if notes:
+            note = "\n".join(notes)
+            if messages and messages[0]["role"] == "system":
+                messages[0] = {"role": "system", "content": messages[0]["content"] + "\n\n" + note}
+            else:
+                messages.insert(0, {"role": "system", "content": note})
+        max_tokens = min(max_tokens, max(256, num_ctx // 2))
+        notified = False
+        comp = prompt = 0
+        gen = 0.0
+        for rnd in range(max_rounds + 1):
+            yield {"type": "round", "n": rnd}
+            use_tools = tools if rnd < max_rounds else None
+            fitted, dropped = fit_context(messages, use_tools, num_ctx, max_tokens)
+            if dropped and not notified:
+                notified = True
+                yield {"type": "notice", "text": _t("Contexto de {c} tokens: se omitieron {n} mensajes antiguos.", c=num_ctx, n=dropped)}
+            inner, end = maple_stream(fitted, use_tools, temperature, max_tokens, num_ctx), None
+            try:
+                for ev in inner:
+                    if ev["type"] == "end":
+                        end = ev
+                    else:
+                        yield ev
+            finally:
+                inner.close()
+            comp += end["completion_tokens"] or 0
+            prompt += end["usage"].get("prompt_tokens") or 0
+            gen += end["gen_s"]
+            if not end["tool_calls"]:
+                break
+            messages.append({"role": "assistant", "content": end["content"] or "", "tool_calls": [
+                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
+                for c in end["tool_calls"]]})
+            for c in end["tool_calls"]:
+                try:
+                    args = json.loads(c["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                args = args if isinstance(args, dict) else {}
+                route = routing.get(c["name"]) or {}
+                is_map = bool(route.get("server")) and route["server"]["id"] == maps_id and route["tool"] in MAP_VIEW_TOOLS
+                yield {"type": "tool_start", "id": c["id"], "name": c["name"], "arguments": args, "map_tool": is_map}
+                out = _run_tool(routing.get(c["name"]), c["name"], args, web)
+                yield {"type": "tool_result", "id": c["id"], "result": out}
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": out[:MAX_TOOL_CHARS]})
+        el = time.perf_counter() - t_start
+        yield {"type": "stats", "stats": {"elapsed_s": round(el, 3), "completion_tokens": comp, "prompt_tokens": prompt, "ctx": num_ctx,
+                                          "tokens_per_second": round(comp / gen, 2) if gen > 0 else 0}}
+        yield {"type": "done"}
+    except urllib.error.HTTPError as e:
+        body = (e.read() or b"")[:300].decode("utf-8", "replace") if e.fp else ""
+        yield {"type": "error", "message": _t("El motor respondió HTTP {c}: {b}", c=e.code, b=body)}
+    except urllib.error.URLError as e:
+        yield {"type": "error", "message": _t("El motor no responde ({u}): {e}", u=maple_url(), e=e)}
+    except Exception as e:
+        yield {"type": "error", "message": str(e)}
+
+
+# Icono de la pestaña: el ronin con sombrero kasa y el tajo bermellón (concepto A, «El corte»)
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect width="64" height="64" rx="14" fill="#141416"/>
+<g transform="translate(-5 -4.5) scale(0.172)" fill="#F1EBDD"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/><path d="M188,92 L198,97 L188,74 L178,97 Z"/></g>
+<path d="M33,63 Q44,30 63,1 Q53,38 33,63 Z" fill="#C4322A"/>
+</svg>"""
+FAVICON_ICO = base64.b64decode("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")
+APPLE_TOUCH_ICON = base64.b64decode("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")
+
+HTML = r"""<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>KASAII</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
+<link rel="alternate icon" href="/favicon.ico" sizes="16x16 32x32 48x48"/>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+<meta name="theme-color" content="#141416"/>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("maple-theme")||"dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
+<style>
+/* Marca KASAII: logo de la barra y pantalla de inicio (concepto A, «El corte») */
+.k-logo{display:inline-flex;align-items:center;gap:7px;font-weight:900;letter-spacing:.14em;font-size:14px}
+.k-logo svg{width:22px;height:22px;flex-shrink:0}
+.k-ai{color:#C4322A}
+.k-shu{fill:#C4322A}
+.k-ink{fill:var(--text)}.k-arm{stroke:var(--text)}
+.k-line{stroke:var(--text);stroke-width:2;opacity:.6}
+.k-tower{fill:#2B2B33}
+.k-win rect{width:6px;height:4px}.k-win .n{fill:#E9E4D8}.k-win .f{fill:#3A3B40}
+.k-blade{fill:#DADDE2}
+:root[data-theme=light] .k-tower{fill:var(--text)}
+:root[data-theme=light] .k-win .n{fill:var(--bg2)}
+:root[data-theme=light] .k-blade{fill:#B3BAC3}
+.apps-wrap{display:flex;flex-direction:column;height:100%;min-height:0}
+#left .panel-body{padding:0;overflow:hidden}
+.apps-tabs{display:flex;gap:6px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--border)}
+.apps-tab{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--border);color:var(--text);border-radius:999px;padding:4px 12px;font:inherit;font-size:13px;cursor:pointer}
+.apps-tab.on{background:var(--bg3);border-color:#C4322A}
+.apps-msg{padding:28px;text-align:center;color:var(--text)}
+#apps-frame{flex:1;width:100%;border:0;background:var(--bg);min-height:0}
+.k-wake{display:flex;align-items:center;gap:10px;color:var(--muted);font-style:italic;margin:4px 0}
+.k-spin{width:14px;height:14px;border:2px solid var(--border);border-top-color:#C4322A;border-radius:50%;animation:kspin 1s linear infinite;flex-shrink:0}
+@keyframes kspin{to{transform:rotate(360deg)}}
+#k-off{position:fixed;inset:0;z-index:999;display:none;align-items:center;justify-content:center;background:rgba(10,10,12,.82);backdrop-filter:blur(3px)}
+#k-off .box{background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:28px 34px;text-align:center;max-width:420px;color:var(--text)}
+#k-off h2{margin:10px 0 6px}#k-off p{color:var(--muted);margin:0}
+.empty.k-empty{margin-top:4vh;display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 12px}
+.k-hero{width:min(560px,92%);height:auto}
+.k-word{margin:6px 0 0;font-size:clamp(34px,6vw,56px);font-weight:900;letter-spacing:.12em;color:var(--text);line-height:1}
+.k-tag{margin:0;font-size:15px;color:var(--muted)}
+/* Panel superior «Modelos y motor». Se puede sobrescribir desde style.css */
+#top .panel-body{padding:14px 16px}
+.tb-pill{display:inline-flex;align-items:center;gap:6px;font-weight:500;font-size:12px;color:var(--muted);
+background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:1px 10px;max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex-shrink:0}
+.dot.ok{background:var(--good)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--danger)}
+.tb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:14px}
+.tb-card{background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;min-width:0}
+.tb-card h4{margin:0 0 8px}
+.tb-big{font-size:15px;font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:8px;word-break:break-word}
+.tb-sub{font-size:12px;color:var(--muted);margin-bottom:10px;word-break:break-all}
+.tb-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.tb-table{width:100%;border-collapse:collapse;font-size:13px}
+.tb-table th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:6px 8px;border-bottom:1px solid var(--border)}
+.tb-table td{padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:middle}
+.tb-table tr.active td{background:var(--user-bg)}
+.tb-table .nt{font-size:12px;color:var(--muted)}
+.tb-table td.act{text-align:right;white-space:nowrap}
+.tb-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px 14px}
+.tb-form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.tb-form input,.tb-form select,.tb-row input,.tb-row select{background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px;min-width:0}
+.tb-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:13px}
+.tb-row input[type=text],.tb-row input[type=url]{flex:1;min-width:220px}
+.tb-radio{display:flex;flex-direction:column;gap:4px;font-size:13px;margin-bottom:8px}
+.tb-job{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg3);padding:10px 12px;margin-bottom:14px}
+.tb-job progress{width:100%;height:10px;accent-color:var(--accent2)}
+.tb-log{max-height:220px;overflow:auto;background:var(--code-bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;
+font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;margin:8px 0 0;color:var(--soft)}
+.tb-hint{font-size:11px;color:var(--muted)}
+.tb-warn{border-color:var(--warn)}
+#top .btn:disabled{opacity:.4;cursor:default;border-color:var(--border)}
+</style>
+<link rel="stylesheet" href="/style.css"/>
+<style>
+/* Estructura con panel superior (va tras style.css para funcionar también con un style.css antiguo) */
+#app,#app.bottom-open{grid-template-rows:var(--strip) minmax(0,1fr)}
+#app.top-open{grid-template-rows:minmax(0,1fr) var(--strip)}
+#bottom{display:none}
+#top{grid-row:1;grid-column:1/-1;border-bottom:1px solid var(--border)}
+#hist,#left,#center,#right{grid-row:2}
+#app.top-open #top .panel-body{display:block}
+#model-pill{cursor:pointer}
+.cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.cat-item{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg);display:flex;flex-direction:column;gap:6px;min-width:0}
+.cat-item .ct{display:flex;align-items:center;gap:8px;font-weight:600}
+.cat-item .ci{font-size:22px;line-height:1}
+.cat-item .cd{font-size:12.5px;color:var(--muted);flex:1}
+.cat-item .cm{font-size:11.5px;color:var(--muted)}
+.cat-item .cb{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.badge{font-size:10.5px;font-weight:700;border-radius:999px;padding:1px 7px;border:1px solid var(--border);white-space:nowrap}
+.badge.new{background:#C4322A;color:#F1EBDD;border-color:#C4322A}
+.badge.upd{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+.badge.ok{color:var(--good)}.badge.setup{color:var(--warn)}
+.tb-pill.new{background:#C4322A;color:#F1EBDD}
+.apps-tab .setup{color:var(--warn)}
+</style>
+</head><body>
+<div id="k-off" role="alertdialog" aria-labelledby="k-off-t"><div class="box">
+  <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#141416"/><g transform="translate(-5 -4.5) scale(0.172)" fill="#F1EBDD"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/></g><path d="M33,63 Q44,30 63,1 Q53,38 33,63 Z" fill="#C4322A"/></svg>
+  <h2 id="k-off-t">KASAII está apagado</h2><p id="k-off-p">Motor, servidores MCP y WebUI se han parado. Vuelve a abrirlo con su icono.</p></div></div>
+<div id="app">
+  <div id="top" class="panel">
+    <div class="panel-head" onclick="togglePanel('top')" title="Gestión de modelos, motor y servidor">
+      <span>🧠 Modelos y motor</span>
+      <span class="tb-pill" id="tb-head-srv"><span class="dot" id="tb-head-dot"></span><span id="tb-head-srv-t">…</span></span>
+      <span class="tb-pill" id="tb-head-model">—</span>
+      <span class="tb-pill" id="tb-head-job" style="display:none"></span>
+      <span class="tb-pill new" id="tb-head-cat" style="display:none" title="Servidores nuevos en el catálogo"></span>
+      <button type="button" class="btn sm primary" id="tb-update-btn" style="display:none;margin-left:auto" onclick="event.stopPropagation();admUpdate()"></button>
+      <button type="button" class="btn sm danger" id="tb-off-btn" style="margin-left:auto" title="Apagar KASAII: motor, servidores MCP y WebUI" onclick="event.stopPropagation();admShutdown()">⏻ Apagar</button>
+      <span class="chev" id="chev-top">▾</span>
+    </div>
+    <div class="panel-body">
+      <div id="tb-unavailable" class="tb-card tb-warn" style="display:none"></div>
+      <div id="tb-main">
+        <div id="tb-job" class="tb-job" style="display:none">
+          <div class="tb-row" style="margin:0 0 6px"><strong id="tb-job-title"></strong><span class="tb-hint" id="tb-job-state"></span>
+            <span style="margin-left:auto" class="tb-hint" id="tb-job-prog-t"></span>
+            <button type="button" class="btn danger sm" id="tb-job-cancel" onclick="admCancel()">Cancelar</button>
+            <button type="button" class="btn sm" id="tb-job-close" onclick="admHideJob()">Ocultar</button></div>
+          <progress id="tb-job-prog" max="1000"></progress>
+          <details id="tb-log-wrap"><summary class="tb-hint" style="cursor:pointer">Registro</summary><pre class="tb-log" id="tb-log"></pre></details>
+        </div>
+
+        <div class="tb-grid">
+          <div class="tb-card">
+            <h4>Servidor (llama-server)</h4>
+            <div class="tb-big"><span class="dot" id="tb-srv-dot"></span><span id="tb-srv-t">—</span></div>
+            <div class="tb-sub" id="tb-srv-sub"></div>
+            <div class="tb-actions">
+              <button type="button" class="btn primary" id="tb-srv-start" onclick="admSrv('start')">▶ Iniciar</button>
+              <button type="button" class="btn" id="tb-srv-restart" onclick="admSrv('restart')">↻ Reiniciar</button>
+              <button type="button" class="btn danger" id="tb-srv-stop" onclick="admSrv('stop')">■ Detener</button>
+            </div>
+          </div>
+          <div class="tb-card">
+            <h4>Modelo activo</h4>
+            <div class="tb-big" id="tb-act-t">—</div>
+            <div class="tb-sub" id="tb-act-sub"></div>
+            <div class="tb-actions" id="tb-act-actions"></div>
+          </div>
+          <div class="tb-card">
+            <h4>Motor llama.cpp</h4>
+            <div class="tb-big" id="tb-eng-t">—</div>
+            <div class="tb-sub" id="tb-eng-sub"></div>
+            <div class="tb-actions" id="tb-eng-actions"></div>
+          </div>
+        </div>
+
+        <div class="tb-card" style="margin-bottom:14px">
+          <h4>Modelos</h4>
+          <div style="overflow-x:auto"><table class="tb-table">
+            <thead><tr><th></th><th>Modelo</th><th>Alias API</th><th>Tamaño</th><th>Estado</th><th>Notas</th><th></th></tr></thead>
+            <tbody id="tb-models"></tbody></table></div>
+          <h4 style="margin-top:14px">Añadir modelo ternario (GGUF TQ1_0 / TQ2_0)</h4>
+          <div class="tb-row">
+            <input type="text" id="tb-add-src" placeholder="https://huggingface.co/org/repo/blob/main/modelo-TQ2_0.gguf · hf://org/repo/f.gguf · /ruta/local.gguf"/>
+            <input type="text" id="tb-add-alias" placeholder="alias en la API (opcional)" style="flex:0 1 200px;min-width:140px"/>
+          </div>
+          <div class="tb-row">
+            <label><input type="checkbox" id="tb-add-use" checked/> usarlo como activo</label>
+            <label title="Registrar aunque no tenga tensores TQ1_0/TQ2_0"><input type="checkbox" id="tb-add-any"/> permitir no ternario</label>
+            <button type="button" class="btn primary" onclick="admAdd()">＋ Añadir</button>
+            <span class="tb-hint">Se descarga en IA/Modelos y se analiza la cabecera GGUF. Repos privados: variable HF_TOKEN.</span>
+          </div>
+        </div>
+
+        <div class="tb-grid">
+          <div class="tb-card" style="grid-column:span 2;min-width:0">
+            <h4>Parámetros del servidor</h4>
+            <div class="tb-form" id="tb-set"></div>
+            <div class="tb-row" style="margin-top:10px">
+              <button type="button" class="btn primary" onclick="admSave(true)">Guardar y reiniciar</button>
+              <button type="button" class="btn" onclick="admSave(false)">Guardar</button>
+              <button type="button" class="btn" onclick="admLoad(true)">Descartar cambios</button>
+              <span class="tb-hint" id="tb-set-msg">Los cambios se aplican al reiniciar el motor. Temp y contexto del chat están en ⚙️ (derecha).</span>
+            </div>
+          </div>
+          <div class="tb-card">
+            <h4>Instalación del motor</h4>
+            <div class="tb-radio" id="tb-eng-method"></div>
+            <div class="tb-row"><span class="tb-hint">Código (compilar)</span>
+              <select id="tb-eng-repo"><option value="upstream">upstream (ggml-org)</option><option value="deepgrove">deepgrove (fork)</option></select></div>
+            <div class="tb-row"><input type="text" id="tb-eng-ver" placeholder="versión fija (opcional): b7400 · SHA · rama"/></div>
+            <div class="tb-row"><button type="button" class="btn" onclick="admEngine()">⬇ Instalar / actualizar motor</button></div>
+            <div class="tb-hint" id="tb-sys" style="margin-top:12px"></div>
+          </div>
+        </div>
+
+        <div id="tb-bg" class="tb-card tb-warn" style="display:none;margin-bottom:14px"></div>
+
+        <div class="tb-grid">
+          <div class="tb-card" style="grid-column:span 2;min-width:0">
+            <h4>Servidores MCP <span class="tb-hint" id="tb-mcp-root"></span></h4>
+            <div style="overflow-x:auto"><table class="tb-table">
+              <thead><tr><th>Servidor</th><th>Estado</th><th>URL</th><th></th></tr></thead>
+              <tbody id="tb-mcp"></tbody></table></div>
+            <div class="tb-row" style="margin-top:8px">
+              <button type="button" class="btn sm" onclick="admMcp('start')">▶ Arrancar todos</button>
+              <button type="button" class="btn sm" onclick="admMcp('stop')">■ Parar los de KASAII</button>
+              <span class="tb-hint" data-i18n-html>Se arrancan solos al abrir KASAII con su <code>start-*.sh</code> / <code>.bat</code> y se paran al apagarlo.</span>
+            </div>
+          </div>
+          <div class="tb-card" style="grid-column:1/-1;min-width:0" id="tb-cat-card">
+            <h4>🧩 Catálogo de servidores MCP <span class="tb-hint" id="tb-cat-src"></span>
+              <button type="button" class="btn sm" style="margin-left:auto" onclick="admCatRefresh()" id="tb-cat-refresh">↻ Comprobar novedades</button></h4>
+            <div class="tb-sub" id="tb-cat-msg" style="margin-bottom:8px"></div>
+            <div class="cat-grid" id="tb-cat"></div>
+            <div class="tb-sub" id="tb-upd" style="margin-top:10px"></div>
+          </div>
+          <div class="tb-card">
+            <h4>Sesión</h4>
+            <div class="tb-form" id="tb-ses-form" style="grid-template-columns:1fr"></div>
+            <div class="tb-sub" id="tb-ses-t" style="margin:8px 0"></div>
+            <div class="tb-actions">
+              <button type="button" class="btn primary sm" onclick="admSave(false)">Guardar</button>
+              <button type="button" class="btn sm" id="tb-shortcuts" onclick="admShortcuts()">Crear iconos</button>
+              <button type="button" class="btn danger sm" onclick="admShutdown()">⏻ Apagar KASAII</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="hist" class="panel">
+    <div class="panel-head" onclick="togglePanel('hist')" title="Conversaciones"><span>🗂️</span><span class="hname">Conversaciones</span><span class="chev" id="chev-hist">◂</span></div>
+    <div class="panel-body"><div id="hist-list" class="muted">—</div></div>
+  </div>
+  <div id="left" class="panel">
+    <div class="panel-head" onclick="togglePanel('left')"><span id="apps-head">📚 RAG</span><span class="chev" id="chev-left">▸</span></div>
+    <div class="panel-body"><div class="apps-wrap">
+      <div class="apps-tabs" id="apps-tabs" role="tablist" aria-label="Interfaces de los servidores MCP"></div>
+      <div id="apps-msg" class="apps-msg" style="display:none"></div>
+      <iframe id="apps-frame" title="Interfaz del servidor MCP" referrerpolicy="no-referrer"></iframe>
+    </div></div>
+  </div>
+  <section id="center">
+    <div style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--bg2);font-size:13px">
+      <span class="k-logo" title="KASAII — Casa · IA · Interfaz"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(-5 -4.5) scale(0.172)" class="k-ink"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/><path d="M188,92 L198,97 L188,74 L178,97 Z"/></g><path class="k-shu" d="M33,63 Q44,30 63,1 Q53,38 33,63 Z"/></svg><span>KAS<span class="k-ai">AI</span>I</span></span>
+      <span class="pill" id="model-pill" onclick="togglePanel('top')" title="Modelos y motor">maple-preview</span>
+      <span class="pill" id="mcp-count">0 MCP</span>
+      <span class="pill" id="apps-pill" style="cursor:pointer" onclick="togglePanel('left')" title="Biblioteca RAG y otras interfaces de los servidores MCP">📚 RAG</span>
+      <button type="button" class="btn" id="map-btn" onclick="toggleMapPane()" title="Mostrar/ocultar el mapa">🗺️ Mapa</button>
+      <span style="margin-left:auto;color:var(--muted)" id="stats-live">—</span>
+      <button type="button" class="btn" id="new-chat" onclick="newChat()" title="Empezar una conversación nueva">＋ Nuevo chat</button>
+    </div>
+    <div id="cbody"><div id="chatcol">
+    <template id="empty-tpl"><div class="empty k-empty"><svg class="k-hero" viewBox="0 0 800 400" role="img" aria-label="Un ronin con sombrero kasa parte en dos las torres de un centro de datos">
+<path class="k-line" d="M0,384 L800,384"/>
+<g class="k-tower"><polygon points="420,380 476,380 476,166 420,186"/><polygon points="488,380 558,380 558,136 488,162"/><polygon points="570,380 626,380 626,111 570,132"/><polygon points="638,380 716,380 716,79 638,107"/><polygon points="728,380 780,380 780,55 728,74"/><g transform="translate(16,-15)"><polygon points="420,150 476,150 476,166 420,186"/><polygon points="488,112 558,112 558,136 488,162"/><polygon points="570,96 626,96 626,111 570,132"/><polygon points="638,52 716,52 716,79 638,107"/><polygon points="728,20 780,20 780,55 728,74"/></g></g>
+<g class="k-win"><rect class="n" x="442" y="182"/><rect class="n" x="455" y="182"/><rect class="n" x="429" y="200"/><rect class="n" x="442" y="200"/><rect class="n" x="455" y="200"/><rect class="n" x="429" y="218"/><rect class="n" x="442" y="218"/><rect class="n" x="455" y="218"/><rect class="n" x="429" y="236"/><rect class="f" x="442" y="236"/><rect class="n" x="455" y="236"/><rect class="n" x="429" y="254"/><rect class="f" x="442" y="254"/><rect class="f" x="455" y="254"/><rect class="f" x="429" y="272"/><rect class="n" x="442" y="272"/><rect class="f" x="455" y="272"/><rect class="n" x="429" y="290"/><rect class="f" x="442" y="290"/><rect class="n" x="455" y="290"/><rect class="n" x="429" y="308"/><rect class="n" x="442" y="308"/><rect class="n" x="455" y="308"/><rect class="f" x="429" y="326"/><rect class="n" x="442" y="326"/><rect class="f" x="455" y="326"/><rect class="f" x="429" y="344"/><rect class="n" x="442" y="344"/><rect class="n" x="455" y="344"/><rect class="n" x="429" y="362"/><rect class="n" x="442" y="362"/><rect class="n" x="455" y="362"/><rect class="f" x="549" y="144"/><rect class="n" x="497" y="162"/><rect class="f" x="510" y="162"/><rect class="f" x="523" y="162"/><rect class="n" x="536" y="162"/><rect class="f" x="549" y="162"/><rect class="n" x="497" y="180"/><rect class="n" x="510" y="180"/><rect class="f" x="523" y="180"/><rect class="n" x="536" y="180"/><rect class="n" x="549" y="180"/><rect class="n" x="497" y="198"/><rect class="f" x="510" y="198"/><rect class="f" x="523" y="198"/><rect class="f" x="536" y="198"/><rect class="f" x="549" y="198"/><rect class="n" x="497" y="216"/><rect class="f" x="510" y="216"/><rect class="f" x="523" y="216"/><rect class="f" x="536" y="216"/><rect class="n" x="549" y="216"/><rect class="f" x="497" y="234"/><rect class="f" x="510" y="234"/><rect class="n" x="523" y="234"/><rect class="f" x="536" y="234"/><rect class="n" x="549" y="234"/><rect class="f" x="497" y="252"/><rect class="f" x="510" y="252"/><rect class="f" x="523" y="252"/><rect class="f" x="536" y="252"/><rect class="n" x="549" y="252"/><rect class="n" x="497" y="270"/><rect class="f" x="510" y="270"/><rect class="n" x="523" y="270"/><rect class="n" x="536" y="270"/><rect class="n" x="549" y="270"/><rect class="n" x="497" y="288"/><rect class="n" x="510" y="288"/><rect class="f" x="523" y="288"/><rect class="n" x="536" y="288"/><rect class="n" x="549" y="288"/><rect class="n" x="497" y="306"/><rect class="f" x="510" y="306"/><rect class="n" x="523" y="306"/><rect class="n" x="536" y="306"/><rect class="n" x="549" y="306"/><rect class="f" x="497" y="324"/><rect class="f" x="510" y="324"/><rect class="f" x="523" y="324"/><rect class="n" x="536" y="324"/><rect class="n" x="549" y="324"/><rect class="n" x="497" y="342"/><rect class="f" x="510" y="342"/><rect class="f" x="523" y="342"/><rect class="n" x="536" y="342"/><rect class="n" x="549" y="342"/><rect class="n" x="497" y="360"/><rect class="n" x="510" y="360"/><rect class="n" x="523" y="360"/><rect class="f" x="536" y="360"/><rect class="n" x="549" y="360"/><rect class="f" x="592" y="128"/><rect class="f" x="605" y="128"/><rect class="n" x="579" y="146"/><rect class="f" x="592" y="146"/><rect class="f" x="605" y="146"/><rect class="n" x="579" y="164"/><rect class="f" x="592" y="164"/><rect class="f" x="605" y="164"/><rect class="f" x="579" y="182"/><rect class="f" x="592" y="182"/><rect class="n" x="605" y="182"/><rect class="n" x="579" y="200"/><rect class="n" x="592" y="200"/><rect class="f" x="605" y="200"/><rect class="n" x="579" y="218"/><rect class="n" x="592" y="218"/><rect class="n" x="605" y="218"/><rect class="n" x="579" y="236"/><rect class="n" x="592" y="236"/><rect class="n" x="605" y="236"/><rect class="n" x="579" y="254"/><rect class="n" x="592" y="254"/><rect class="n" x="605" y="254"/><rect class="n" x="579" y="272"/><rect class="n" x="592" y="272"/><rect class="f" x="605" y="272"/><rect class="f" x="579" y="290"/><rect class="n" x="592" y="290"/><rect class="n" x="605" y="290"/><rect class="n" x="579" y="308"/><rect class="n" x="592" y="308"/><rect class="n" x="605" y="308"/><rect class="f" x="579" y="326"/><rect class="f" x="592" y="326"/><rect class="n" x="605" y="326"/><rect class="n" x="579" y="344"/><rect class="n" x="592" y="344"/><rect class="n" x="605" y="344"/><rect class="n" x="579" y="362"/><rect class="n" x="592" y="362"/><rect class="f" x="605" y="362"/><rect class="n" x="660" y="102"/><rect class="n" x="673" y="102"/><rect class="n" x="686" y="102"/><rect class="f" x="699" y="102"/><rect class="n" x="647" y="120"/><rect class="f" x="660" y="120"/><rect class="n" x="673" y="120"/><rect class="n" x="686" y="120"/><rect class="f" x="699" y="120"/><rect class="f" x="647" y="138"/><rect class="f" x="660" y="138"/><rect class="f" x="673" y="138"/><rect class="f" x="686" y="138"/><rect class="f" x="699" y="138"/><rect class="n" x="647" y="156"/><rect class="n" x="660" y="156"/><rect class="n" x="673" y="156"/><rect class="n" x="686" y="156"/><rect class="n" x="699" y="156"/><rect class="n" x="647" y="174"/><rect class="n" x="660" y="174"/><rect class="f" x="673" y="174"/><rect class="f" x="686" y="174"/><rect class="n" x="699" y="174"/><rect class="f" x="647" y="192"/><rect class="f" x="660" y="192"/><rect class="f" x="673" y="192"/><rect class="n" x="686" y="192"/><rect class="n" x="699" y="192"/><rect class="n" x="647" y="210"/><rect class="n" x="660" y="210"/><rect class="n" x="673" y="210"/><rect class="f" x="686" y="210"/><rect class="f" x="699" y="210"/><rect class="f" x="647" y="228"/><rect class="n" x="660" y="228"/><rect class="f" x="673" y="228"/><rect class="f" x="686" y="228"/><rect class="n" x="699" y="228"/><rect class="f" x="647" y="246"/><rect class="f" x="660" y="246"/><rect class="f" x="673" y="246"/><rect class="f" x="686" y="246"/><rect class="n" x="699" y="246"/><rect class="n" x="647" y="264"/><rect class="f" x="660" y="264"/><rect class="n" x="673" y="264"/><rect class="f" x="686" y="264"/><rect class="f" x="699" y="264"/><rect class="n" x="647" y="282"/><rect class="n" x="660" y="282"/><rect class="f" x="673" y="282"/><rect class="f" x="686" y="282"/><rect class="n" x="699" y="282"/><rect class="n" x="647" y="300"/><rect class="n" x="660" y="300"/><rect class="f" x="673" y="300"/><rect class="f" x="686" y="300"/><rect class="n" x="699" y="300"/><rect class="f" x="647" y="318"/><rect class="f" x="660" y="318"/><rect class="f" x="673" y="318"/><rect class="n" x="686" y="318"/><rect class="n" x="699" y="318"/><rect class="n" x="647" y="336"/><rect class="n" x="660" y="336"/><rect class="f" x="673" y="336"/><rect class="f" x="686" y="336"/><rect class="n" x="699" y="336"/><rect class="f" x="647" y="354"/><rect class="n" x="660" y="354"/><rect class="f" x="673" y="354"/><rect class="f" x="686" y="354"/><rect class="n" x="699" y="354"/><rect class="f" x="750" y="70"/><rect class="n" x="763" y="70"/><rect class="n" x="737" y="88"/><rect class="f" x="750" y="88"/><rect class="f" x="763" y="88"/><rect class="n" x="737" y="106"/><rect class="f" x="750" y="106"/><rect class="n" x="763" y="106"/><rect class="n" x="737" y="124"/><rect class="n" x="750" y="124"/><rect class="n" x="763" y="124"/><rect class="n" x="737" y="142"/><rect class="n" x="750" y="142"/><rect class="n" x="763" y="142"/><rect class="f" x="737" y="160"/><rect class="n" x="750" y="160"/><rect class="n" x="763" y="160"/><rect class="f" x="737" y="178"/><rect class="f" x="750" y="178"/><rect class="n" x="763" y="178"/><rect class="n" x="737" y="196"/><rect class="f" x="750" y="196"/><rect class="f" x="763" y="196"/><rect class="n" x="737" y="214"/><rect class="f" x="750" y="214"/><rect class="n" x="763" y="214"/><rect class="n" x="737" y="232"/><rect class="f" x="750" y="232"/><rect class="n" x="763" y="232"/><rect class="f" x="737" y="250"/><rect class="f" x="750" y="250"/><rect class="f" x="763" y="250"/><rect class="n" x="737" y="268"/><rect class="f" x="750" y="268"/><rect class="n" x="763" y="268"/><rect class="n" x="737" y="286"/><rect class="f" x="750" y="286"/><rect class="n" x="763" y="286"/><rect class="n" x="737" y="304"/><rect class="n" x="750" y="304"/><rect class="f" x="763" y="304"/><rect class="f" x="737" y="322"/><rect class="f" x="750" y="322"/><rect class="f" x="763" y="322"/><rect class="n" x="737" y="340"/><rect class="f" x="750" y="340"/><rect class="f" x="763" y="340"/><rect class="f" x="737" y="358"/><rect class="n" x="750" y="358"/><rect class="n" x="763" y="358"/><g transform="translate(16,-15)"><rect class="n" x="429" y="164"/><rect class="n" x="442" y="164"/><rect class="f" x="455" y="164"/><rect class="f" x="497" y="126"/><rect class="n" x="510" y="126"/><rect class="n" x="523" y="126"/><rect class="f" x="536" y="126"/><rect class="n" x="549" y="126"/><rect class="n" x="497" y="144"/><rect class="f" x="510" y="144"/><rect class="n" x="579" y="110"/><rect class="n" x="592" y="110"/><rect class="n" x="605" y="110"/><rect class="n" x="647" y="66"/><rect class="n" x="660" y="66"/><rect class="f" x="673" y="66"/><rect class="n" x="686" y="66"/><rect class="n" x="699" y="66"/><rect class="n" x="647" y="84"/><rect class="n" x="660" y="84"/><rect class="n" x="673" y="84"/><rect class="n" x="737" y="34"/><rect class="n" x="750" y="34"/><rect class="n" x="763" y="34"/><rect class="f" x="737" y="52"/><rect class="n" x="750" y="52"/><rect class="n" x="763" y="52"/></g></g>
+<g transform="translate(10,0)">
+<g class="k-ink"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/><path d="M188,92 L196,96 L188,80 L180,96 Z"/>
+<path d="M232,252 C258,246 280,238 298,228" fill="none" stroke-width="22" stroke-linecap="round" class="k-arm"/></g>
+<g transform="rotate(-20 300 224)"><rect class="k-ink" x="268" y="219" width="40" height="10" rx="3"/><ellipse class="k-ink" cx="310" cy="224" rx="4" ry="12"/><path class="k-blade" d="M314,220 L400,218 Q414,222 400,229 L314,228 Z"/></g>
+</g>
+<path class="k-shu" d="M408,198 Q596,96 800,38 Q622,140 408,198 Z"/>
+</svg><p class="k-word">KAS<span class="k-ai">AI</span>I</p><p class="k-tag">Tu IA en casa. Ligera, rápida y tuya.</p></div></template>
+    <div id="messages"><div class="empty k-empty"><svg class="k-hero" viewBox="0 0 800 400" role="img" aria-label="Un ronin con sombrero kasa parte en dos las torres de un centro de datos">
+<path class="k-line" d="M0,384 L800,384"/>
+<g class="k-tower"><polygon points="420,380 476,380 476,166 420,186"/><polygon points="488,380 558,380 558,136 488,162"/><polygon points="570,380 626,380 626,111 570,132"/><polygon points="638,380 716,380 716,79 638,107"/><polygon points="728,380 780,380 780,55 728,74"/><g transform="translate(16,-15)"><polygon points="420,150 476,150 476,166 420,186"/><polygon points="488,112 558,112 558,136 488,162"/><polygon points="570,96 626,96 626,111 570,132"/><polygon points="638,52 716,52 716,79 638,107"/><polygon points="728,20 780,20 780,55 728,74"/></g></g>
+<g class="k-win"><rect class="n" x="442" y="182"/><rect class="n" x="455" y="182"/><rect class="n" x="429" y="200"/><rect class="n" x="442" y="200"/><rect class="n" x="455" y="200"/><rect class="n" x="429" y="218"/><rect class="n" x="442" y="218"/><rect class="n" x="455" y="218"/><rect class="n" x="429" y="236"/><rect class="f" x="442" y="236"/><rect class="n" x="455" y="236"/><rect class="n" x="429" y="254"/><rect class="f" x="442" y="254"/><rect class="f" x="455" y="254"/><rect class="f" x="429" y="272"/><rect class="n" x="442" y="272"/><rect class="f" x="455" y="272"/><rect class="n" x="429" y="290"/><rect class="f" x="442" y="290"/><rect class="n" x="455" y="290"/><rect class="n" x="429" y="308"/><rect class="n" x="442" y="308"/><rect class="n" x="455" y="308"/><rect class="f" x="429" y="326"/><rect class="n" x="442" y="326"/><rect class="f" x="455" y="326"/><rect class="f" x="429" y="344"/><rect class="n" x="442" y="344"/><rect class="n" x="455" y="344"/><rect class="n" x="429" y="362"/><rect class="n" x="442" y="362"/><rect class="n" x="455" y="362"/><rect class="f" x="549" y="144"/><rect class="n" x="497" y="162"/><rect class="f" x="510" y="162"/><rect class="f" x="523" y="162"/><rect class="n" x="536" y="162"/><rect class="f" x="549" y="162"/><rect class="n" x="497" y="180"/><rect class="n" x="510" y="180"/><rect class="f" x="523" y="180"/><rect class="n" x="536" y="180"/><rect class="n" x="549" y="180"/><rect class="n" x="497" y="198"/><rect class="f" x="510" y="198"/><rect class="f" x="523" y="198"/><rect class="f" x="536" y="198"/><rect class="f" x="549" y="198"/><rect class="n" x="497" y="216"/><rect class="f" x="510" y="216"/><rect class="f" x="523" y="216"/><rect class="f" x="536" y="216"/><rect class="n" x="549" y="216"/><rect class="f" x="497" y="234"/><rect class="f" x="510" y="234"/><rect class="n" x="523" y="234"/><rect class="f" x="536" y="234"/><rect class="n" x="549" y="234"/><rect class="f" x="497" y="252"/><rect class="f" x="510" y="252"/><rect class="f" x="523" y="252"/><rect class="f" x="536" y="252"/><rect class="n" x="549" y="252"/><rect class="n" x="497" y="270"/><rect class="f" x="510" y="270"/><rect class="n" x="523" y="270"/><rect class="n" x="536" y="270"/><rect class="n" x="549" y="270"/><rect class="n" x="497" y="288"/><rect class="n" x="510" y="288"/><rect class="f" x="523" y="288"/><rect class="n" x="536" y="288"/><rect class="n" x="549" y="288"/><rect class="n" x="497" y="306"/><rect class="f" x="510" y="306"/><rect class="n" x="523" y="306"/><rect class="n" x="536" y="306"/><rect class="n" x="549" y="306"/><rect class="f" x="497" y="324"/><rect class="f" x="510" y="324"/><rect class="f" x="523" y="324"/><rect class="n" x="536" y="324"/><rect class="n" x="549" y="324"/><rect class="n" x="497" y="342"/><rect class="f" x="510" y="342"/><rect class="f" x="523" y="342"/><rect class="n" x="536" y="342"/><rect class="n" x="549" y="342"/><rect class="n" x="497" y="360"/><rect class="n" x="510" y="360"/><rect class="n" x="523" y="360"/><rect class="f" x="536" y="360"/><rect class="n" x="549" y="360"/><rect class="f" x="592" y="128"/><rect class="f" x="605" y="128"/><rect class="n" x="579" y="146"/><rect class="f" x="592" y="146"/><rect class="f" x="605" y="146"/><rect class="n" x="579" y="164"/><rect class="f" x="592" y="164"/><rect class="f" x="605" y="164"/><rect class="f" x="579" y="182"/><rect class="f" x="592" y="182"/><rect class="n" x="605" y="182"/><rect class="n" x="579" y="200"/><rect class="n" x="592" y="200"/><rect class="f" x="605" y="200"/><rect class="n" x="579" y="218"/><rect class="n" x="592" y="218"/><rect class="n" x="605" y="218"/><rect class="n" x="579" y="236"/><rect class="n" x="592" y="236"/><rect class="n" x="605" y="236"/><rect class="n" x="579" y="254"/><rect class="n" x="592" y="254"/><rect class="n" x="605" y="254"/><rect class="n" x="579" y="272"/><rect class="n" x="592" y="272"/><rect class="f" x="605" y="272"/><rect class="f" x="579" y="290"/><rect class="n" x="592" y="290"/><rect class="n" x="605" y="290"/><rect class="n" x="579" y="308"/><rect class="n" x="592" y="308"/><rect class="n" x="605" y="308"/><rect class="f" x="579" y="326"/><rect class="f" x="592" y="326"/><rect class="n" x="605" y="326"/><rect class="n" x="579" y="344"/><rect class="n" x="592" y="344"/><rect class="n" x="605" y="344"/><rect class="n" x="579" y="362"/><rect class="n" x="592" y="362"/><rect class="f" x="605" y="362"/><rect class="n" x="660" y="102"/><rect class="n" x="673" y="102"/><rect class="n" x="686" y="102"/><rect class="f" x="699" y="102"/><rect class="n" x="647" y="120"/><rect class="f" x="660" y="120"/><rect class="n" x="673" y="120"/><rect class="n" x="686" y="120"/><rect class="f" x="699" y="120"/><rect class="f" x="647" y="138"/><rect class="f" x="660" y="138"/><rect class="f" x="673" y="138"/><rect class="f" x="686" y="138"/><rect class="f" x="699" y="138"/><rect class="n" x="647" y="156"/><rect class="n" x="660" y="156"/><rect class="n" x="673" y="156"/><rect class="n" x="686" y="156"/><rect class="n" x="699" y="156"/><rect class="n" x="647" y="174"/><rect class="n" x="660" y="174"/><rect class="f" x="673" y="174"/><rect class="f" x="686" y="174"/><rect class="n" x="699" y="174"/><rect class="f" x="647" y="192"/><rect class="f" x="660" y="192"/><rect class="f" x="673" y="192"/><rect class="n" x="686" y="192"/><rect class="n" x="699" y="192"/><rect class="n" x="647" y="210"/><rect class="n" x="660" y="210"/><rect class="n" x="673" y="210"/><rect class="f" x="686" y="210"/><rect class="f" x="699" y="210"/><rect class="f" x="647" y="228"/><rect class="n" x="660" y="228"/><rect class="f" x="673" y="228"/><rect class="f" x="686" y="228"/><rect class="n" x="699" y="228"/><rect class="f" x="647" y="246"/><rect class="f" x="660" y="246"/><rect class="f" x="673" y="246"/><rect class="f" x="686" y="246"/><rect class="n" x="699" y="246"/><rect class="n" x="647" y="264"/><rect class="f" x="660" y="264"/><rect class="n" x="673" y="264"/><rect class="f" x="686" y="264"/><rect class="f" x="699" y="264"/><rect class="n" x="647" y="282"/><rect class="n" x="660" y="282"/><rect class="f" x="673" y="282"/><rect class="f" x="686" y="282"/><rect class="n" x="699" y="282"/><rect class="n" x="647" y="300"/><rect class="n" x="660" y="300"/><rect class="f" x="673" y="300"/><rect class="f" x="686" y="300"/><rect class="n" x="699" y="300"/><rect class="f" x="647" y="318"/><rect class="f" x="660" y="318"/><rect class="f" x="673" y="318"/><rect class="n" x="686" y="318"/><rect class="n" x="699" y="318"/><rect class="n" x="647" y="336"/><rect class="n" x="660" y="336"/><rect class="f" x="673" y="336"/><rect class="f" x="686" y="336"/><rect class="n" x="699" y="336"/><rect class="f" x="647" y="354"/><rect class="n" x="660" y="354"/><rect class="f" x="673" y="354"/><rect class="f" x="686" y="354"/><rect class="n" x="699" y="354"/><rect class="f" x="750" y="70"/><rect class="n" x="763" y="70"/><rect class="n" x="737" y="88"/><rect class="f" x="750" y="88"/><rect class="f" x="763" y="88"/><rect class="n" x="737" y="106"/><rect class="f" x="750" y="106"/><rect class="n" x="763" y="106"/><rect class="n" x="737" y="124"/><rect class="n" x="750" y="124"/><rect class="n" x="763" y="124"/><rect class="n" x="737" y="142"/><rect class="n" x="750" y="142"/><rect class="n" x="763" y="142"/><rect class="f" x="737" y="160"/><rect class="n" x="750" y="160"/><rect class="n" x="763" y="160"/><rect class="f" x="737" y="178"/><rect class="f" x="750" y="178"/><rect class="n" x="763" y="178"/><rect class="n" x="737" y="196"/><rect class="f" x="750" y="196"/><rect class="f" x="763" y="196"/><rect class="n" x="737" y="214"/><rect class="f" x="750" y="214"/><rect class="n" x="763" y="214"/><rect class="n" x="737" y="232"/><rect class="f" x="750" y="232"/><rect class="n" x="763" y="232"/><rect class="f" x="737" y="250"/><rect class="f" x="750" y="250"/><rect class="f" x="763" y="250"/><rect class="n" x="737" y="268"/><rect class="f" x="750" y="268"/><rect class="n" x="763" y="268"/><rect class="n" x="737" y="286"/><rect class="f" x="750" y="286"/><rect class="n" x="763" y="286"/><rect class="n" x="737" y="304"/><rect class="n" x="750" y="304"/><rect class="f" x="763" y="304"/><rect class="f" x="737" y="322"/><rect class="f" x="750" y="322"/><rect class="f" x="763" y="322"/><rect class="n" x="737" y="340"/><rect class="f" x="750" y="340"/><rect class="f" x="763" y="340"/><rect class="f" x="737" y="358"/><rect class="n" x="750" y="358"/><rect class="n" x="763" y="358"/><g transform="translate(16,-15)"><rect class="n" x="429" y="164"/><rect class="n" x="442" y="164"/><rect class="f" x="455" y="164"/><rect class="f" x="497" y="126"/><rect class="n" x="510" y="126"/><rect class="n" x="523" y="126"/><rect class="f" x="536" y="126"/><rect class="n" x="549" y="126"/><rect class="n" x="497" y="144"/><rect class="f" x="510" y="144"/><rect class="n" x="579" y="110"/><rect class="n" x="592" y="110"/><rect class="n" x="605" y="110"/><rect class="n" x="647" y="66"/><rect class="n" x="660" y="66"/><rect class="f" x="673" y="66"/><rect class="n" x="686" y="66"/><rect class="n" x="699" y="66"/><rect class="n" x="647" y="84"/><rect class="n" x="660" y="84"/><rect class="n" x="673" y="84"/><rect class="n" x="737" y="34"/><rect class="n" x="750" y="34"/><rect class="n" x="763" y="34"/><rect class="f" x="737" y="52"/><rect class="n" x="750" y="52"/><rect class="n" x="763" y="52"/></g></g>
+<g transform="translate(10,0)">
+<g class="k-ink"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/><path d="M188,92 L196,96 L188,80 L180,96 Z"/>
+<path d="M232,252 C258,246 280,238 298,228" fill="none" stroke-width="22" stroke-linecap="round" class="k-arm"/></g>
+<g transform="rotate(-20 300 224)"><rect class="k-ink" x="268" y="219" width="40" height="10" rx="3"/><ellipse class="k-ink" cx="310" cy="224" rx="4" ry="12"/><path class="k-blade" d="M314,220 L400,218 Q414,222 400,229 L314,228 Z"/></g>
+</g>
+<path class="k-shu" d="M408,198 Q596,96 800,38 Q622,140 408,198 Z"/>
+</svg><p class="k-word">KAS<span class="k-ai">AI</span>I</p><p class="k-tag">Tu IA en casa. Ligera, rápida y tuya.</p></div></div>
+    <div id="composer">
+      <div class="crow">
+        <textarea id="input" rows="1" placeholder="Ingrese un mensaje…" onkeydown="onKey(event)"></textarea>
+        <button class="send" id="send-btn" onclick="onSendClick()" title="Enviar">↑</button>
+      </div>
+      <div class="ctools">
+        <label class="switch sm" title="Permitir al modelo buscar en internet"><input type="checkbox" id="web-toggle" onchange="updateWebHint()"/><span class="slider"></span></label>
+        <span>🌐 Acceso a internet</span><span id="web-hint">desactivado</span>
+      </div>
+    </div></div>
+    <aside id="mappane">
+      <div class="mp-head"><strong>🗺️</strong><input id="mp-q" type="search" placeholder="Buscar lugar…" onkeydown="if(event.key==='Enter')mapSearch()"/>
+        <span id="mp-click" class="muted"></span>
+        <label class="mp-ctx" title="Añade el último clic del mapa como contexto al siguiente mensaje"><input type="checkbox" id="mp-ctx"/> clic→chat</label>
+        <button type="button" class="ibtn" onclick="reloadMap()" title="Recargar">↻</button>
+        <button type="button" class="ibtn" onclick="toggleMapPane(false)" title="Cerrar">✕</button></div>
+      <div id="mp-msg" class="muted"></div>
+      <div id="mp-wrap"><button type="button" id="mp-full" class="mp-full" onclick="mapFull()"></button><iframe id="mp-frame" title="Mapa" referrerpolicy="no-referrer"></iframe></div>
+    </aside></div>
+  </section>
+  <div id="right" class="panel">
+    <div class="panel-head" onclick="togglePanel('right')"><span>⚙️</span><span class="chev" id="chev-right">◂</span></div>
+    <div class="panel-body">
+      <h4>Configuración</h4>
+      <div class="cfg-row"><span>API <code id="api-url"></code></span></div>
+      <div class="cfg-row"><span>IA_DIR <code id="ia-dir"></code></span></div>
+      <div class="cfg-row"><label>Temp <input id="temp" onchange="saveCfg()" type="number" min="0" max="2" step="0.1" value="0.6"/></label></div>
+      <div class="cfg-row" title="Tamaño de contexto en tokens (K = 1024). Recorta el historial que se envía y se manda a Maple como num_ctx.">
+        <span>Contexto</span>
+        <button type="button" class="btn" onclick="ctxStep(-1)" title="Reducir a la mitad">½</button>
+        <input id="ctx" type="number" min="1000" max="10000000" step="1" value="16384" style="width:92px" onchange="ctxChange()"/>
+        <button type="button" class="btn" onclick="ctxStep(1)" title="Doblar">×2</button>
+        <span class="pill" id="ctx-k">16K</span></div>
+      <div class="cfg-row"><span id="status-text">Listo</span> · <span id="last-stats"></span></div>
+      <h4>Idioma</h4>
+      <div class="cfg-row"><select id="lang-sel" onchange="setLang(this.value)" aria-label="Idioma de la interfaz" style="flex:1;min-width:0"></select></div>
+      <div class="muted" id="lang-hint" style="margin:-4px 0 12px;font-size:11px"></div>
+      <h4>Tema</h4>
+      <div class="cfg-row"><button type="button" class="btn" id="theme-light" onclick="setTheme('light')">☀️ Tema claro</button>
+        <button type="button" class="btn primary" id="theme-dark" onclick="setTheme('dark')">🌙 Tema oscuro</button></div>
+      <h4>Búsqueda web</h4>
+      <div class="cfg-row" style="flex-wrap:nowrap;margin-bottom:4px">
+        <input id="web-engine" list="engines" placeholder="duckduckgo" style="flex:1;min-width:0" title="Motor de búsqueda" onchange="saveCfg();updateWebHint()"/>
+        <input id="web-n" type="number" min="1" max="20" value="3" style="width:60px" title="Nº de respuestas a considerar" onchange="saveCfg();updateWebHint()"/>
+        <datalist id="engines"><option value="duckduckgo"><option value="http://127.0.0.1:8080"><option value="http://127.0.0.1:8080/search?q={q}&format=json"></datalist>
+      </div>
+      <div class="muted" style="margin-bottom:14px;font-size:11px" data-i18n-html>Motor: <code>duckduckgo</code>, URL de SearXNG o plantilla JSON con <code>{q}</code> · Nº de respuestas</div>
+      <h4>Servidores MCP</h4>
+      <div id="mcp-list"><p class="muted">Cargando…</p></div>
+    </div>
+  </div>
+</div>
+<script>
+/* ── Localización: el texto en español es la clave; el diccionario del idioma activo viene incrustado ── */
+const I18N=/*I18N_DICT*/{}, LANG=document.documentElement.lang||'es';
+function tr(s,v){let o=Object.prototype.hasOwnProperty.call(I18N,s)?I18N[s]:s;
+  if(v)o=o.replace(/\{(\w+)\}/g,(m,k)=>v[k]!==undefined?v[k]:m);return o}
+function tn(n,one,many,v){return tr(new Intl.PluralRules(LANG).select(n)==='one'?one:many,Object.assign({n},v||{}))}
+const fmtDT=(d,o)=>{try{return new Date(d).toLocaleString(LANG,o||{dateStyle:'short',timeStyle:'short'})}catch(e){return ''}};
+/* Textos fijos del HTML: nodos de texto y atributos cuyo contenido sea una clave; data-i18n-html = el bloque entero */
+function i18nDom(root){
+  if(LANG==='es')return;
+  const norm=s=>s.replace(/\s+/g,' ').trim();
+  root.querySelectorAll('[data-i18n-html]').forEach(el=>{const k=norm(el.innerHTML);if(I18N[k])el.innerHTML=I18N[k]});
+  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement&&n.parentElement.closest('script,style,code,pre,[data-i18n-html],#messages .msg')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+  const nodes=[];while(w.nextNode())nodes.push(w.currentNode);
+  for(const n of nodes){const k=norm(n.nodeValue);if(k&&I18N[k]){const m=n.nodeValue.match(/^(\s*)[\s\S]*?(\s*)$/);n.nodeValue=m[1]+I18N[k]+m[2]}}
+  root.querySelectorAll('[title],[placeholder],[aria-label],[alt]').forEach(el=>{for(const a of ['title','placeholder','aria-label','alt']){const v=el.getAttribute(a);if(v&&I18N[norm(v)])el.setAttribute(a,I18N[norm(v)])}});
+  root.querySelectorAll('template').forEach(tp=>i18nDom(tp.content));
+}
+i18nDom(document);
+const state={messages:[],mcp:[],enabled:{},busy:false,open:null,rag:null,hits:[],chatId:null,chatTitle:null,chatCreated:null,chats:[]};
+function closeAllPanels(){
+  document.getElementById('app').classList.remove('bottom-open','left-open','right-open','hist-open','top-open');
+  state.open=null;
+  const c={bottom:'▴',left:'▸',right:'◂',hist:'▸',top:'▾'};
+  Object.keys(c).forEach(n=>{const e=document.getElementById('chev-'+n);if(e)e.textContent=c[n]});
+}
+function togglePanel(name){
+  if(state.open===name){closeAllPanels();return}
+  closeAllPanels();
+  document.getElementById('app').classList.add(name+'-open');
+  state.open=name;
+  document.getElementById('chev-'+name).textContent={bottom:'▾',left:'◂',right:'▸',hist:'◂',top:'▴'}[name];
+  if(name==='top') admLoad();
+  if(name==='left') appsLoad();
+  if(name==='hist') refreshHist();
+}
+async function api(path,opts){const r=await fetch(path,opts);const ct=r.headers.get('content-type')||'';
+  if(ct.includes('json')){const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||r.statusText);return data}
+  if(!r.ok)throw new Error(r.statusText);return r}
+async function loadMeta(){
+  const m=await api('/api/meta');
+  if(m.lang)renderLang(m.lang);
+  document.getElementById('api-url').textContent=m.maple_url;
+  document.getElementById('ia-dir').textContent=m.ia_dir;
+  document.getElementById('model-pill').textContent=m.model;
+}
+async function loadMcp(){
+  const data=await api('/api/mcp');
+  if(data.boot){if(state.boot&&state.boot!==data.boot){location.reload();return}state.boot=data.boot}
+  const sig=JSON.stringify((data.servers||[]).map(s=>[s.id,s.url,s.display_name]));
+  if(state.mcpSig===sig)return;   // sin cambios: no se repinta (no se pierden las casillas marcadas)
+  state.mcpSig=sig;
+  state.mcp=data.servers||[];
+  state.mcp.forEach(s=>{if(state.enabled[s.id]===undefined)state.enabled[s.id]=true});
+  document.getElementById('mcp-count').textContent=state.mcp.length+'/'+state.mcp.length+' MCP';
+  renderMcp();
+}
+function renderMcp(){
+  const el=document.getElementById('mcp-list');
+  if(!state.mcp.length){el.innerHTML='<p class="muted">'+tr('No hay MCP en {p}',{p:'~/IA/MCP/*/mcp.json'})+'</p>';return}
+  el.innerHTML=state.mcp.map(s=>`<div class="mcp-item"><label class="switch"><input type="checkbox" ${state.enabled[s.id]?'checked':''} onchange="toggleMcp(${ja(s.id)},this.checked)"/><span class="slider"></span></label>
+    <div><div class="name">${esc(s.display_name||s.name)}</div><div class="desc">${esc(s.description||'')}</div><div class="url">${esc(s.url)}</div></div></div>`).join('');
+}
+function toggleMcp(id,on){state.enabled[id]=on;document.getElementById('mcp-count').textContent=Object.values(state.enabled).filter(Boolean).length+'/'+state.mcp.length+' MCP'}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+/* ── Idioma: «Automático» = el del sistema (inglés si no es español, inglés, francés o italiano) ── */
+function renderLang(L){
+  const sel=$('lang-sel'),name=c=>(L.choices.find(x=>x.code===c)||{}).name||c;
+  const sysName=L.system?(L.choices.some(x=>x.code===L.system)?name(L.system):L.system.toUpperCase()):'?';
+  const auto=tr('Automático (sistema: {s} → {u})',{s:sysName,u:name(L.system&&L.choices.some(x=>x.code===L.system)?L.system:'en')});
+  sel.innerHTML=`<option value="auto">🌐 ${esc(auto)}</option>`+L.choices.map(c=>`<option value="${c.code}">${c.flag} ${esc(c.name)}</option>`).join('');
+  sel.value=L.setting||'auto';
+  $('lang-hint').textContent=tr('Se aplica a toda la interfaz y se pasa a los servidores MCP.');
+}
+async function setLang(v){
+  const sel=$('lang-sel');sel.disabled=true;
+  try{const r=await fetch('/api/lang',{method:'POST',headers:{'Content-Type':'application/json','X-Maple-Admin':'1'},body:JSON.stringify({language:v})});
+    const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);
+    location.reload()}catch(e){sel.disabled=false;alert(e.message||e)}}
+/* ── Interfaces propias de los servidores MCP (panel izquierdo: 📚 RAG y los demás) ──
+   Cada servidor con «web_url» en su mcp.json trae su interfaz; aquí solo se incrusta.
+   Protocolo opcional con la página incrustada (postMessage):
+     servidor → KASAII  {type:'kasaii:add-to-chat', cite:'[RAG] informe.pdf · p. 4', text:'…'}
+     KASAII → servidor  {type:'kasaii:theme', theme:'dark'|'light'}   (y ?embed=kasaii&theme=… en la URL) */
+state.apps=[];state.appSel=null;
+async function appsLoad(){
+  let d;try{d=await api('/api/apps')}catch(e){return}
+  state.apps=d.apps||[];
+  if(d.boot){if(state.boot&&state.boot!==d.boot){location.reload();return}state.boot=d.boot}
+  const icon=a=>a.icon||(a.key==='rag'?'📚':'🧩');
+  $('apps-pill').textContent=state.apps.length?state.apps.map(a=>(a.up?'':'○ ')+icon(a)+' '+a.display_name).join(' · '):'📚 RAG';
+  if(!state.apps.some(a=>a.key===state.appSel))state.appSel=state.apps.length?state.apps[0].key:null;
+  const sel=state.apps.find(a=>a.key===state.appSel);
+  $('apps-head').textContent='📚 RAG';
+  $('apps-tabs').innerHTML=state.apps.map(a=>`<button type="button" role="tab" class="apps-tab${a.key===state.appSel?' on':''}" aria-selected="${a.key===state.appSel}" onclick="appsPick(${ja(a.key)})" title="${esc(a.description||a.web_url)}"><span class="dot ${a.up?'ok':''}"></span>${esc(icon(a))} ${esc(a.display_name)}${a.setup?' <span class="setup" title="'+esc(tr('Pendiente de configurar'))+'">⚙</span>':''}</button>`).join('');
+  $('apps-tabs').style.display=state.apps.length>1?'':'none';
+  appsShow();
+}
+function appsPick(k){state.appSel=k;appsLoad()}
+function appUrl(a){const u=new URL(a.web_url);u.searchParams.set('embed','kasaii');if(a.rev)u.searchParams.set('v',a.rev);u.searchParams.set('theme',document.documentElement.dataset.theme||'dark');u.searchParams.set('lang',LANG);return u.href}
+function appsShow(){
+  const a=state.apps.find(x=>x.key===state.appSel),fr=$('apps-frame'),msg=$('apps-msg');
+  const say=h=>{msg.innerHTML=h;msg.style.display='';fr.style.display='none'};
+  if(!a)return say(tr('Ningún servidor MCP ofrece interfaz web.')+'<br><span class="muted">'+tr('Un servidor la anuncia con la clave {k} en su {f}.',{k:'<code>web_url</code>',f:'<code>mcp.json</code>'})+'</span>');
+  if(!a.up)return say(tr('{name} no está en marcha.',{name:`<strong>${esc(a.display_name)}</strong>`})+`<br><br><button type="button" class="btn primary" onclick="appsStart(${ja(a.key)})">${tr('▶ Arrancar')}</button>`);
+  msg.style.display='none';fr.style.display='';
+  const href=appUrl(a);
+  // la URL incluye el tema: al cambiarlo solo se avisa (postMessage), sin recargar la página incrustada
+  const base=href.replace(/([?&])theme=[^&]*/,'$1');
+  if((fr.dataset.base||'')!==base){fr.src=href;fr.dataset.src=href;fr.dataset.base=base}
+}
+async function appsStart(key){
+  $('apps-msg').innerHTML='<span class="k-wake"><span class="k-spin"></span>'+tr('Arrancando…')+'</span>';
+  try{await admPost('mcp/start',{key})}catch(e){$('apps-msg').innerHTML='<span class="err">'+esc(e.message)+'</span>';return}
+  for(let i=0;i<30;i++){await new Promise(r=>setTimeout(r,1000));await appsLoad();const a=state.apps.find(x=>x.key===key);if(a&&a.up)return}
+}
+function appsTheme(theme){const fr=document.getElementById('apps-frame');try{if(fr&&fr.dataset.src)fr.contentWindow.postMessage({type:'kasaii:theme',theme},new URL(fr.dataset.src).origin)}catch(e){}}
+// al cargar cada interfaz incrustada se le recuerda el idioma (además de ?lang= en la URL)
+document.getElementById('apps-frame').addEventListener('load',()=>{const fr=$('apps-frame');try{if(fr.dataset.src)fr.contentWindow.postMessage({type:'kasaii:lang',lang:LANG},new URL(fr.dataset.src).origin)}catch(e){}});
+function addContextToChat(cite,text){
+  state.messages.push({role:'user',content:cite+'\n\n'+text,_context:true});
+  renderMessages();
+  $('status-text').textContent=tr('Contexto añadido al chat');
+}
+window.addEventListener('message',e=>{
+  const fr=$('apps-frame');if(!fr||e.source!==fr.contentWindow)return;
+  let origin='';try{origin=new URL(fr.dataset.src).origin}catch(_){return}
+  if(e.origin!==origin)return;
+  const d=e.data||{};
+  if(d.type==='kasaii:add-to-chat'&&typeof d.text==='string'){
+    const a=state.apps.find(x=>x.key===state.appSel)||{display_name:'MCP'};
+    addContextToChat(String(d.cite||'['+a.display_name+']').slice(0,300),d.text.slice(0,20000));
+  }
+});
+
+
+const $=id=>document.getElementById(id),val=id=>$(id).value;
+function ja(s){return esc(JSON.stringify(String(s??'')))}   // literal JS seguro dentro de atributos HTML
+const LS_KEY='maple-webui-cfg';
+function saveCfg(){try{localStorage.setItem(LS_KEY,JSON.stringify({engine:val('web-engine'),n:val('web-n'),temp:val('temp'),ctx:val('ctx')}))}catch(e){}}
+function loadCfg(){try{const c=JSON.parse(localStorage.getItem(LS_KEY)||'{}');if(c.engine!=null)$('web-engine').value=c.engine;if(c.n)$('web-n').value=c.n;if(c.temp!=null&&c.temp!=='')$('temp').value=c.temp;if(c.ctx)$('ctx').value=c.ctx}catch(e){}ctxShow();updateWebHint()}
+function updateWebHint(){$('web-hint').textContent=$('web-toggle').checked?(val('web-engine').trim()||'duckduckgo')+' · '+tn(parseInt(val('web-n'))||3,'{n} resultado','{n} resultados'):tr('desactivado')}
+async function copyText(t){
+  try{await navigator.clipboard.writeText(t);return true}catch(e){
+    const ta=document.createElement('textarea');ta.value=t;ta.style.cssText='position:fixed;opacity:0';document.body.appendChild(ta);ta.select();
+    let ok=false;try{ok=document.execCommand('copy')}catch(_){}ta.remove();return ok}
+}
+function metaHtml(m){const s=m.stats,x=(m.stopped?'<span>'+tr('⏹ detenido')+'</span>':'')+(m.notice?'<span title="'+esc(m.notice)+'">⚠️ '+esc(m.notice)+'</span>':'')+(m.woke!=null?'<span title="'+esc(tr('El motor estaba parado y se ha arrancado para esta pregunta'))+'">'+tr('⏰ motor despierto en {s} s',{s:m.woke})+'</span>':'');
+  return s?`<span>${s.tokens_per_second??'—'} t/s</span><span>${s.completion_tokens??'—'} tokens</span><span>${s.elapsed_s??'—'} s</span>`+x:x}
+function toolsHtml(m){
+  const tt=m.tool_trace||[];if(!tt.length)return '';
+  const items=tt.map(t=>`<details class="acc nested"><summary>🔧 ${esc(t.tool)}${t.result==null?' ⏳':''}</summary><div class="acc-body"><div class="acc-label">${tr('Argumentos')}</div><pre>${esc(JSON.stringify(t.arguments||{},null,2))}</pre><div class="acc-label">${tr('Resultado')}</div><pre>${esc(t.result??'…')}</pre></div></details>`).join('');
+  return `<details class="acc"${m._toolsOpen?' open':''}><summary>🛠️ Tools (${tt.length})${tt.some(t=>t.result==null)?' ⏳':''}</summary><div class="acc-body">${items}</div></details>`}
+function paintAssistant(d,m){
+  d.querySelector('.meta').innerHTML=metaHtml(m);
+  const st=d.querySelector('.slot-think');
+  if(m.thinking&&m.thinking.trim()){
+    let det=st.firstElementChild;
+    if(!det){
+      st.innerHTML='<details class="acc"><summary>'+tr('💭 Pensamientos')+'</summary><div class="acc-body"></div></details>';
+      det=st.firstElementChild;det.open=m._thinkOpen!==false;
+      det.querySelector('summary').addEventListener('click',()=>{m._userToggled=true});
+      det.addEventListener('toggle',()=>{m._thinkOpen=det.open});
+    }
+    const b=det.querySelector('.acc-body');b.textContent=m.thinking;if(m._live)b.scrollTop=b.scrollHeight;
+    if(m._live&&m.content&&!m._userToggled&&det.open)det.open=false;   // al empezar la respuesta se pliega
+  }
+  const tt=m.tool_trace||[],sig=tt.map(t=>t.id+(t.result==null?0:1)).join();
+  if(d._sig!==sig){d._sig=sig;const sl=d.querySelector('.slot-tools');sl.innerHTML=toolsHtml(m);
+    const o=sl.firstElementChild;if(o)o.addEventListener('toggle',ev=>{if(ev.target===o)m._toolsOpen=o.open})}
+  d.querySelector('.answer').innerHTML=(m.wake&&!m.content)?'<p class="k-wake"><span class="k-spin" aria-hidden="true"></span>'+esc(m.wake)+'</p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
+  d.querySelector('.slot-err').innerHTML=m.error?'<span class="err">'+esc(m.error)+'</span>':'';
+}
+function msgEl(m,i){
+  const d=document.createElement('div');d.className='msg '+m.role+(m._context?' context':'');d.dataset.i=i;
+  if(m.role==='user')d.innerHTML=`<div class="txt">${esc(m.content)}</div><div class="msg-actions"><button class="ibtn" data-a="edit" title="${esc(tr('Corregir la pregunta y reenviarla'))}">${tr('✏️ Editar')}</button><button class="ibtn" data-a="copy">${tr('📋 Copiar pregunta')}</button></div>`;
+  else{d.innerHTML='<div class="meta"></div><div class="slot-think"></div><div class="slot-tools"></div><div class="answer md"></div><div class="slot-err"></div><div class="msg-actions"><button class="ibtn" data-a="copymd" title="'+esc(tr('Copia el texto tal cual, con su código markdown'))+'">'+tr('📋 Copiar Respuesta MD')+'</button><button class="ibtn" data-a="copytxt" title="'+esc(tr('Copia el texto sin sintaxis markdown'))+'">'+tr('📋 Copiar Respuesta')+'</button><button class="ibtn" data-a="copyall" title="'+esc(tr('Razonamiento + respuesta'))+'">'+tr('📋 Copiar Respuesta + Razonamiento')+'</button></div>';paintAssistant(d,m)}
+  return d}
+function renderMessages(){
+  const box=$('messages');
+  if(!state.messages.length){box.innerHTML=$('empty-tpl').innerHTML;return}
+  box.replaceChildren(...state.messages.map((m,i)=>msgEl(m,i)));box.scrollTop=box.scrollHeight}
+$('messages').addEventListener('click',async e=>{
+  const b=e.target.closest('[data-a]');if(!b)return;
+  const el=b.closest('.msg'),i=+el.dataset.i,m=state.messages[i],a=b.dataset.a;
+  if(COPY[a]){const ok=await copyText(COPY[a](m));const o=b.textContent;b.textContent=ok?tr('✓ Copiado'):tr('✗ Error');setTimeout(()=>{b.textContent=o},1200)}
+  else if(a==='edit'&&!state.busy)startEdit(el,i);
+  else if(a==='cancel')renderMessages();
+  else if(a==='resend')resend(el,i);
+});
+function startEdit(el,i){
+  el.innerHTML='<textarea class="edit-ta"></textarea><div class="muted">'+tr('Al reenviar se descartan las respuestas posteriores · Ctrl+Enter envía · Esc cancela')+'</div><div class="msg-actions" style="opacity:1"><button class="ibtn" data-a="resend">'+tr('↑ Reenviar')+'</button><button class="ibtn" data-a="cancel">'+tr('Cancelar')+'</button></div>';
+  const ta=el.querySelector('textarea');ta.value=state.messages[i].content;
+  const fit=()=>{ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight+2,320)+'px'};ta.addEventListener('input',fit);fit();
+  ta.addEventListener('keydown',ev=>{if(ev.key==='Escape')renderMessages();else if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();resend(el,i)}});
+  ta.focus();ta.setSelectionRange(ta.value.length,ta.value.length)}
+function resend(el,i){
+  if(state.busy)return;const t=el.querySelector('textarea').value.trim();if(!t)return;
+  const old=state.messages[i];state.messages.splice(i);state.messages.push({role:'user',content:t,_context:old._context});runChat()}
+function autosize(){const t=$('input');t.style.height='auto';t.style.height=Math.min(t.scrollHeight,160)+'px'}
+$('input').addEventListener('input',autosize);
+function onKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}}
+function setSendMode(b){const s=$('send-btn');s.textContent=b?'■':'↑';s.title=b?tr('Detener'):tr('Enviar');s.classList.toggle('stop',b)}
+function onSendClick(){if(state.busy){state.abort&&state.abort.abort()}else sendMessage()}
+function sendMessage(){
+  if(state.busy)return;const t=$('input').value.trim();if(!t)return;
+  $('input').value='';autosize();state.messages.push({role:'user',content:t});runChat()}
+async function runChat(){
+  state.busy=true;document.body.classList.add('busy');setSendMode(true);
+  const hist=state.messages.filter(m=>!(m.role==='assistant'&&!(m.content||'').trim())).map(({role,content})=>({role,content}));
+  if($('mp-ctx').checked&&state.mapClick&&hist.length&&hist[hist.length-1].role==='user'){const c=state.mapClick;
+    hist[hist.length-1].content+='\n\n'+tr('[Contexto: el usuario hizo clic en el mapa en lat {lat}, lon {lon} (zoom {zoom})]',{lat:c.lat.toFixed(5),lon:c.lon.toFixed(5),zoom:c.zoom});state.mapClick=null;$('mp-click').textContent=''}
+  const m={role:'assistant',content:'',thinking:'',tool_trace:[],_live:true};
+  state.messages.push(m);renderMessages();scheduleSave();
+  const box=$('messages'),el=box.lastElementChild;$('status-text').textContent=tr('Generando…');
+  const ctrl=new AbortController();state.abort=ctrl;
+  let sched=false,ntok=0,t0=0,mapOpened=false;
+  const paint=()=>{if(sched)return;sched=true;requestAnimationFrame(()=>{sched=false;
+    const nb=box.scrollHeight-box.scrollTop-box.clientHeight<80;paintAssistant(el,m);
+    if(t0&&m._live){const dt=(performance.now()-t0)/1000;$('stats-live').textContent=`${dt>0?(ntok/dt).toFixed(1):'—'} t/s · ${ntok} tok · ${dt.toFixed(1)}s`}
+    if(nb)box.scrollTop=box.scrollHeight})};
+  const tick=()=>{if(!t0)t0=performance.now();ntok++};
+  const onEv=ev=>{switch(ev.type){
+    case 'round':if(ev.n>0){if(m.content)m.content+='\n\n';if(m.thinking)m.thinking+='\n\n'}break;
+    case 'thinking':tick();m.thinking+=ev.text;break;
+    case 'content':tick();m.content+=ev.text;break;
+    case 'tool_start':m.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null});if(ev.map_tool&&!mapOpened){mapOpened=true;toggleMapPane(true)}break;
+    case 'tool_result':{const t=m.tool_trace.find(x=>x.id===ev.id);if(t)t.result=ev.result;break}
+    case 'stats':{const s=ev.stats;m.stats=s;m._live=false;
+      $('stats-live').textContent=`${s.tokens_per_second??'—'} t/s · ${s.completion_tokens??'—'} tok · ${s.elapsed_s??'—'}s`;
+      $('last-stats').textContent=`prompt ${s.prompt_tokens??'—'} / ctx ${fmtCtx(s.ctx||ctxValue())} · completion ${s.completion_tokens??'—'}`;break}
+    case 'notice':m.notice=ev.text;break;
+    case 'wake':m.wake=ev.text;break;
+    case 'wake_done':m.wake=null;m.woke=ev.seconds;admLoad().catch(()=>{});break;
+    case 'error':m.error=ev.message;break}
+    paint()};
+  try{
+    const tv=parseFloat(val('temp'));
+    const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
+      body:JSON.stringify({messages:hist,num_ctx:ctxValue(),
+        enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),
+        temperature:Number.isNaN(tv)?0.6:tv,
+        web:{enabled:$('web-toggle').checked,engine:val('web-engine').trim(),n:parseInt(val('web-n'))||3}})});
+    if(!res.ok){const d=await res.json().catch(()=>({}));throw new Error(d.error||res.statusText)}
+    const rd=res.body.getReader(),dec=new TextDecoder();let buf='';
+    for(;;){const {done,value}=await rd.read();if(done)break;
+      buf+=dec.decode(value,{stream:true});let i;
+      while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
+        if(line){try{onEv(JSON.parse(line))}catch(e){console.error(e)}}}}
+  }catch(err){
+    if(err.name==='AbortError')m.stopped=true;else m.error=err.message}
+  m._live=false;state.busy=false;state.abort=null;
+  document.body.classList.remove('busy');setSendMode(false);
+  if(!m.content&&!m.thinking&&!m.tool_trace.length&&!m.error){const k=state.messages.indexOf(m);if(k>=0)state.messages.splice(k,1)}
+  $('status-text').innerHTML=m.error?'<span class="err">'+esc(m.error)+'</span>':(m.stopped?tr('Detenido'):tr('Listo'));
+  renderMessages();saveChatNow()}
+state.maps=null;state.mapClick=null;state.mapReady=false;
+function mapOrigin(){try{return new URL(state.maps.webui_url).origin}catch(e){return null}}
+async function toggleMapPane(on){
+  const b=$('cbody');on=on===undefined?!b.classList.contains('map-open'):on;
+  if(!on)mapFull(false);b.classList.toggle('map-open',on);$('map-btn').classList.toggle('primary',on);
+  if(on)await loadMapFrame()}
+function reloadMap(){$('mp-frame').removeAttribute('src');state.mapReady=false;loadMapFrame()}
+async function loadMapFrame(){
+  const fr=$('mp-frame'),msg=$('mp-msg');if(fr.getAttribute('src'))return;   // se carga una sola vez: conserva vista y marcadores
+  let c;try{c=await api('/api/maps')}catch(e){msg.textContent=tr('No se pudo leer la configuración del mapa: {e}',{e:e.message});return}
+  state.maps=c;const w=[];
+  if(!c.configured){msg.innerHTML=tr('No existe {p}: instala el MCP de mapas.',{p:'<code>'+esc(c.path)+'</code>'});return}
+  if(c.error&&!c.webui_url){w.push(c.error)}
+  if(!c.reachable)w.push(tr('La WebUI del mapa no responde en {u} (¿servidor de mapas parado?). Pulsa ↻ para reintentar.',{u:c.webui_url}));
+  if(c.derived)w.push(tr('mcp.json no define webui_url; se ha supuesto {u}.',{u:c.webui_url}));
+  if(c.frame_warning)w.push(c.frame_warning);
+  if(location.protocol==='https:'&&c.webui_url.startsWith('http:'))w.push(tr('Contenido mixto: la WebUI va por HTTPS y el mapa por HTTP; el navegador puede bloquearlo.'));
+  if(!['127.0.0.1','localhost'].includes(location.hostname)&&!(c.cors_origins||[]).includes(location.origin))
+    w.push(tr('El origen {o} no está en cors_origins de {p}; añádelo si el visor no carga datos.',{o:location.origin,p:c.path}));
+  msg.innerHTML=w.map(esc).join('<br>');
+  if(c.reachable)fr.src=c.embed_url}
+function mapPost(m){const fr=$('mp-frame'),o=mapOrigin();if(fr.contentWindow&&o)fr.contentWindow.postMessage(m,o)}
+function mapSearch(){const q=val('mp-q').trim();if(q)mapPost({type:'mcp-maps:search',query:q})}
+window.addEventListener('message',e=>{
+  if(!state.maps||e.source!==$('mp-frame').contentWindow||e.origin!==mapOrigin())return;
+  const d=e.data;if(!d||d.source!=='mcp-maps')return;
+  if(d.type==='ready')state.mapReady=true;
+  else if(d.type==='click'&&Number.isFinite(d.lat)&&Number.isFinite(d.lon)){
+    state.mapClick={lat:d.lat,lon:d.lon,zoom:d.zoom};$('mp-click').textContent=`📍 ${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}`}});
+/* ── Markdown (renderizador propio, seguro: todo se escapa antes) ── */
+const MD_LI=/^(\s*)([-*+]|\d+[.)])\s+(.*)$/,MD_HR=/^\s*([-*_])(\s*\1){2,}\s*$/,MD_TS=/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+function mdInline(t){
+  const keep=[],hold=h=>'\u0001'+(keep.push(h)-1)+'\u0002';
+  t=t.replace(/`([^`\n]+)`/g,(_,c)=>hold('<code>'+c+'</code>'));
+  t=t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,(_,x,u)=>hold('<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+x+'</a>'));
+  t=t.replace(/(^|[\s(])(https?:\/\/[^\s<]*[^\s<.,;:!?)])/g,(_,p,u)=>p+hold('<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+u+'</a>'));
+  t=t.replace(/\*\*\*(?=\S)(.+?)\*\*\*/g,'<strong><em>$1</em></strong>')
+     .replace(/\*\*(?=\S)(.+?)\*\*/g,'<strong>$1</strong>')
+     .replace(/(^|\W)__(?=\S)(.+?)__(?!\w)/g,'$1<strong>$2</strong>')
+     .replace(/(^|[^\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])/g,'$1<em>$2</em>')
+     .replace(/(^|[^\w_])_([^\s_](?:[^_]*[^\s_])?)_(?![\w_])/g,'$1<em>$2</em>')
+     .replace(/~~(?=\S)(.+?)~~/g,'<del>$1</del>');
+  for(let k=0;k<4&&t.includes('\u0001');k++)t=t.replace(/\u0001(\d+)\u0002/g,(_,i)=>keep[+i]);
+  return t}
+function md(src){
+  const L=String(src).replace(/\r\n?/g,'\n').split('\n'),out=[],ind=x=>x.match(/^\s*/)[0].length,kind=x=>/\d/.test(x)?'ol':'ul';
+  const isTbl=i=>i+1<L.length&&L[i].includes('|')&&L[i+1].includes('|')&&MD_TS.test(L[i+1]);
+  const isBlock=(l,i)=>/^\s*(```|~~~)/.test(l)||/^#{1,6}\s/.test(l)||/^\s*>/.test(l)||MD_HR.test(l)||MD_LI.test(l)||isTbl(i);
+  let i=0;
+  while(i<L.length){
+    const l=L[i];let m;
+    if(/^\s*$/.test(l)){i++;continue}
+    if(/^\s*(```|~~~)/.test(l)){const f=l.trim().slice(0,3),buf=[];i++;while(i<L.length&&!L[i].trim().startsWith(f))buf.push(L[i++]);i++;
+      out.push('<pre class="code"><code>'+esc(buf.join('\n'))+'</code></pre>');continue}
+    if((m=l.match(/^(#{1,6})\s+(.*)$/))){const n=m[1].length;out.push('<h'+n+'>'+mdInline(esc(m[2].trim()))+'</h'+n+'>');i++;continue}
+    if(MD_HR.test(l)){out.push('<hr>');i++;continue}
+    if(/^\s*>/.test(l)){const buf=[];while(i<L.length&&/^\s*>/.test(L[i]))buf.push(L[i++].replace(/^\s*>\s?/,''));out.push('<blockquote>'+md(buf.join('\n'))+'</blockquote>');continue}
+    if(isTbl(i)){
+      const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(c=>mdInline(esc(c.trim())));
+      const head=cells(l);i+=2;const rows=[];while(i<L.length&&L[i].includes('|')&&!/^\s*$/.test(L[i]))rows.push(cells(L[i++]));
+      out.push('<div class="tbl"><table><thead><tr>'+head.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>');continue}
+    if(MD_LI.test(l)){
+      const base=ind(l),tag=kind(l.match(MD_LI)[2]),items=[];
+      while(i<L.length){
+        const mm=L[i].match(MD_LI);
+        if(mm&&!MD_HR.test(L[i])&&mm[1].length===base&&kind(mm[2])===tag){items.push([mm[3]]);i++}
+        else if(items.length&&L[i].trim()!==''&&ind(L[i])>base){items[items.length-1].push(L[i]);i++}
+        else if(items.length&&L[i].trim()===''&&i+1<L.length&&L[i+1].trim()!==''&&(ind(L[i+1])>base||(MD_LI.test(L[i+1])&&ind(L[i+1])===base&&kind(L[i+1].match(MD_LI)[2])===tag)))i++;
+        else break}
+      out.push('<'+tag+'>'+items.map(it=>{const rest=it.slice(1);let sub='';
+        if(rest.length){const d=Math.min(...rest.map(ind));sub=md(rest.map(x=>x.slice(d)).join('\n'))}
+        return '<li>'+mdInline(esc(it[0]))+sub+'</li>'}).join('')+'</'+tag+'>');continue}
+    const buf=[l];i++;
+    while(i<L.length&&!/^\s*$/.test(L[i])&&!isBlock(L[i],i))buf.push(L[i++]);
+    out.push('<p>'+buf.map(x=>mdInline(esc(x.trim()))).join('<br>')+'</p>')}
+  return out.join('')}
+function mdToText(s){
+  const out=[];let fence=false;
+  for(let l of String(s).replace(/\r\n?/g,'\n').split('\n')){
+    if(/^\s*(```|~~~)/.test(l)){fence=!fence;continue}
+    if(fence){out.push(l);continue}
+    if(l.includes('|')&&l.includes('-')&&MD_TS.test(l))continue;
+    if(MD_HR.test(l)){out.push('');continue}
+    l=l.replace(/^\s{0,3}#{1,6}\s+/,'').replace(/^(\s*)>\s?/,'$1').replace(/^(\s*)[-*+]\s+/,'$1• ');
+    if(/^\s*\|.*\|\s*$/.test(l))l=l.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim()).join('\t');
+    l=l.replace(/!\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g,(_,t,u)=>t===u?t:t+' ('+u+')')
+       .replace(/\*\*\*(.+?)\*\*\*/g,'$1').replace(/\*\*(.+?)\*\*/g,'$1').replace(/(^|\W)__(.+?)__(?!\w)/g,'$1$2')
+       .replace(/(^|[^\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])/g,'$1$2').replace(/(^|[^\w_])_([^\s_](?:[^_]*[^\s_])?)_(?![\w_])/g,'$1$2')
+       .replace(/~~(.+?)~~/g,'$1').replace(/`([^`]+)`/g,'$1');
+    out.push(l)}
+  return out.join('\n').replace(/\n{3,}/g,'\n\n').trim()}
+/* ── Botones de copia ── */
+const COPY={copy:m=>m.content||'',copymd:m=>m.content||'',copytxt:m=>mdToText(m.content||''),
+  copyall:m=>(m.thinking&&m.thinking.trim()?tr('Razonamiento:')+'\n'+m.thinking.trim()+'\n\n':'')+tr('Respuesta:')+'\n'+(m.content||'')};
+/* ── Contexto (4K-256K o número libre ≥1000) ── */
+const CTX_PRESETS=[4096,8192,16384,32768,65536,131072,262144];
+function ctxValue(){const v=parseInt(val('ctx'));return Number.isFinite(v)?Math.min(Math.max(v,1000),10000000):16384}
+function fmtCtx(v){return v%1024===0?(v/1024)+'K':String(v)}
+function ctxShow(){const v=ctxValue();$('ctx').value=v;$('ctx-k').textContent=fmtCtx(v)}
+function ctxChange(){ctxShow();saveCfg()}
+function ctxStep(d){const v=ctxValue();
+  let n=d>0?CTX_PRESETS.find(p=>p>v):[...CTX_PRESETS].reverse().find(p=>p<v);
+  if(n===undefined)n=v;   // en los extremos (4K / 256K) se queda donde está
+  $('ctx').value=n;ctxChange()}
+/* ── Tema claro / oscuro ── */
+function setTheme(t){try{appsTheme(t)}catch(e){}document.documentElement.dataset.theme=t;try{localStorage.setItem('maple-theme',t)}catch(e){}
+  $('theme-light').classList.toggle('primary',t==='light');$('theme-dark').classList.toggle('primary',t==='dark')}
+/* ── Mapa a pantalla completa ── */
+const SVG_EXPAND='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>';
+const SVG_COMPRESS='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg>';
+function isMapFull(){const p=$('mappane');return document.fullscreenElement===p||p.classList.contains('pseudo-full')}
+function mapFullIcon(){const f=isMapFull(),b=$('mp-full');b.innerHTML=f?SVG_COMPRESS:SVG_EXPAND;b.title=f?tr('Salir de pantalla completa (Esc)'):tr('Pantalla completa (Esc para salir)')}
+function mapFull(on){
+  const p=$('mappane');on=on===undefined?!isMapFull():on;
+  if(on){if(p.requestFullscreen)p.requestFullscreen().catch(()=>{p.classList.add('pseudo-full');mapFullIcon()});else p.classList.add('pseudo-full')}
+  else{p.classList.remove('pseudo-full');if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
+  mapFullIcon()}
+document.addEventListener('fullscreenchange',mapFullIcon);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('mappane').classList.contains('pseudo-full'))mapFull(false)});
+mapFullIcon();
+/* ── Conversaciones guardadas (en ~/IA/webui/chats/) ── */
+let saveT=null;
+function chatPayload(){
+  return state.messages.filter(m=>!(m.role==='assistant'&&!m.content&&!m.thinking&&!(m.tool_trace||[]).length&&!m.error)).map(m=>{
+    const o={role:m.role,content:m.content||''};
+    for(const k of ['thinking','tool_trace','stats','error','stopped','notice'])if(m[k]&&(!Array.isArray(m[k])||m[k].length))o[k]=m[k];
+    if(m._context)o._context=true;return o})}
+function scheduleSave(){clearTimeout(saveT);saveT=setTimeout(saveChatNow,500)}
+async function saveChatNow(){
+  clearTimeout(saveT);const msgs=chatPayload();if(!msgs.some(m=>m.role==='user'))return;
+  if(!state.chatId){state.chatId=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+    state.chatTitle=(msgs.find(m=>m.role==='user').content||'').replace(/\s+/g,' ').trim().slice(0,60)||'Chat';state.chatCreated=Date.now()/1000}
+  try{await api('/api/chats/'+state.chatId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:state.chatTitle,created:state.chatCreated,messages:msgs})});
+    if(state.open==='hist')refreshHist()}catch(e){console.error('guardar chat:',e)}}
+function fmtDate(s){return fmtDT(s*1000)}
+async function refreshHist(){
+  const box=$('hist-list');
+  try{state.chats=(await api('/api/chats')).chats||[]}catch(e){box.innerHTML='<span class="err">'+esc(e.message)+'</span>';return}
+  box.innerHTML=state.chats.length?state.chats.map(c=>`<div class="chat-row${c.id===state.chatId?' active':''}" data-id="${esc(c.id)}"><div class="chat-main" data-a="open" title="${esc(c.title)}"><div class="chat-title">${esc(c.title)}</div><div class="chat-date">${esc(fmtDate(c.updated))} · ${tn(c.n,'{n} mensaje','{n} mensajes')}</div></div><button type="button" class="btn danger sm" data-a="del">${tr('Borrar')}</button></div>`).join(''):'<span class="muted">'+tr('Aún no hay conversaciones guardadas.')+'</span>'}
+$('hist-list').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const id=b.closest('.chat-row').dataset.id;b.dataset.a==='del'?deleteChat(id):openChat(id)});
+async function openChat(id){
+  if(state.busy){$('status-text').textContent=tr('Espera a que termine la respuesta');return}
+  try{const d=await api('/api/chats/'+id);
+    state.messages=(d.messages||[]).map(m=>({...m,tool_trace:m.tool_trace||[],thinking:m.thinking||'',_thinkOpen:false}));
+    state.chatId=d.id;state.chatTitle=d.title;state.chatCreated=d.created;renderMessages();refreshHist();$('stats-live').textContent='—'}
+  catch(e){$('status-text').innerHTML='<span class="err">'+esc(e.message)+'</span>'}}
+async function deleteChat(id){
+  if(!confirm(tr('¿Borrar esta conversación? No se puede deshacer.')))return;
+  try{await api('/api/chats/'+id,{method:'DELETE'})}catch(e){$('status-text').innerHTML='<span class="err">'+esc(e.message)+'</span>';return}
+  if(id===state.chatId){if(state.busy&&state.abort)state.abort.abort();resetChat()}
+  refreshHist()}
+function resetChat(){state.messages=[];state.chatId=null;state.chatTitle=null;renderMessages();$('stats-live').textContent='—'}
+function newChat(){if(state.busy&&state.abort)state.abort.abort();saveChatNow();resetChat();if(state.open==='hist')refreshHist();$('input').focus()}
+
+/* ───────── Panel superior: modelos, motor y servidor (/api/admin) ───────── */
+const adm={st:null,dirty:false,jobSince:0,jobId:null,jobTimer:null,hideJob:false,autoOpened:false};
+const SET_FIELDS=[
+ ['server','port',tr('Puerto del motor'),'number',''],
+ ['runtime','threads',tr('Hilos de CPU'),'number','auto'],
+ ['runtime','context_size',tr('Contexto (tokens)'),'number',''],
+ ['runtime','max_tokens',tr('Máx. tokens por respuesta'),'number',''],
+ ['sampling','temperature',tr('Temperatura por defecto'),'number',''],
+ ['sampling','top_p','top_p','number',''],
+ ['sampling','top_k','top_k','number',tr('no se pasa')],
+ ['sampling','min_p','min_p','number',tr('no se pasa')],
+ ['runtime','device',tr('Dispositivo'),'select','auto,cpu,gpu'],
+ ['runtime','ngl',tr('Capas en GPU (ngl)'),'number',''],
+ ['server','reasoning_format','reasoning_format','select',',none,auto,deepseek'],
+ ['server','parallel_slots',tr('Peticiones en paralelo'),'number',''],
+ ['server','cache_reuse','cache_reuse','number',tr('no se pasa')],
+ ['server','host',tr('Escuchar en'),'select','127.0.0.1,0.0.0.0'],
+];
+async function admPost(path,body){
+  const r=await fetch('/api/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Maple-Admin':'1'},body:JSON.stringify(body||{})});
+  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);
+  if(d.job)admWatch(d.job);return d}
+function admErr(e){alert(e.message||e)}
+async function admLoad(force){
+  let st;
+  try{st=await api('/api/admin/state')}catch(e){
+    $('tb-unavailable').style.display='';$('tb-main').style.display='none';
+    $('tb-unavailable').innerHTML='<strong>'+tr('Gestión no disponible.')+'</strong> '+esc(e.message)+'<br><span class="tb-hint">'+tr('Instala con {a} (o {b}) para gestionar modelos y motor desde aquí.',{a:'<code>kasaii install</code>',b:'<code>./kasaii.sh</code>'})+'</span>';
+    $('tb-head-srv-t').textContent=tr('sin gestión');return}
+  $('tb-unavailable').style.display='none';$('tb-main').style.display='';
+  adm.st=st;if(force)adm.dirty=false;admRender();
+  if(st.job&&st.job.state==='running'&&adm.jobId!==st.job.id)admWatch(st.job);
+  if(!adm.autoOpened){adm.autoOpened=true;
+    if((!st.engine.installed||!st.active.present)&&state.open===null)togglePanel('top')}
+}
+function srvText(s,ses){return s.health==='ok'?['ok',tr('En marcha')]:s.health==='loading'?['warn',tr('Cargando el modelo…')]:
+  s.port_busy?['bad',tr('Puerto ocupado por otro programa')]:s.pid?['warn',tr('Arrancando…')]:
+  (ses&&ses.slept_at)?['',tr('Dormido · despierta con tu próxima pregunta')]:['',tr('Detenido')]}
+function admRender(){
+  const st=adm.st;if(!st)return;const s=st.server,e=st.engine;
+  const [cls,txt]=srvText(s,st.session);
+  for(const id of ['tb-head-dot','tb-srv-dot'])$(id).className='dot '+cls;
+  $('tb-head-srv-t').textContent=e.installed?tr('Motor: {s}',{s:txt.toLowerCase()}):tr('Motor no instalado');
+  $('tb-head-model').textContent=st.active.label+(st.active.present?'':' '+tr('(sin descargar)'));
+  $('tb-srv-t').textContent=txt;
+  $('tb-srv-sub').innerHTML=`API <code>${esc(s.api_url)}</code> · alias <code>${esc(s.alias)}</code><br>${esc(s.device.toUpperCase())} · ${tn(s.threads,'{n} hilo','{n} hilos')}`+(s.pid?` · PID ${s.pid}`:'');
+  const running=s.running,busy=st.job&&st.job.state==='running'||adm.jobId&&adm.jobRunning;
+  $('tb-srv-start').disabled=running||!e.installed||!st.active.present;$('tb-srv-stop').disabled=!running;$('tb-srv-restart').disabled=!running;
+  // modelo activo
+  $('tb-act-t').textContent=st.active.label;
+  const act=st.models.find(m=>m.active)||{};
+  $('tb-act-sub').innerHTML=act.present?`<code>${esc(act.path)}</code>`:tr('Falta descargarlo')+(act.partial?' '+tr('(descargado {p}, se reanuda)',{p:esc(act.partial)}):'');
+  $('tb-act-actions').innerHTML=act.present?`<button type="button" class="btn sm" onclick="admInfo(${ja(act.id)})">${tr('ℹ Analizar GGUF')}</button>`:
+    `<button type="button" class="btn primary sm" onclick="admDownload(${ja(act.id)})">${tr('⬇ Descargar')}</button>`;
+  // motor
+  if(e.installed){$('tb-eng-t').innerHTML='<span class="dot ok"></span>'+esc((e.method==='prebuilt'?tr('Binarios oficiales')+' ':e.method==='source'?tr('Compilado')+' ':'')+(e.version||''));
+    $('tb-eng-sub').innerHTML=`<code>${esc(e.bin_dir)}</code>`;$('tb-eng-actions').innerHTML='';}
+  else{$('tb-eng-t').innerHTML='<span class="dot bad"></span>'+tr('No instalado');
+    $('tb-eng-sub').textContent=tr('Se instala el motor y se descarga el modelo activo ({m}).',{m:st.active.label});
+    $('tb-eng-actions').innerHTML=`<button type="button" class="btn primary" onclick="admInstall()">${tr('⬇ Instalar Maple')}</button>`;}
+  // tabla de modelos
+  $('tb-models').innerHTML=st.models.map(m=>{
+    const estado=m.present?(m.external?tr('✔ fichero local'):tr('✔ descargado')):m.partial?tr('parcial ({p})',{p:esc(m.partial)}):'—';
+    const b=[];
+    if(!m.present&&m.url)b.push(`<button type="button" class="btn sm" onclick="admDownload(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
+    if(!m.active)b.push(`<button type="button" class="btn sm${m.present?' primary':''}" onclick="admUse(${ja(m.id)})">${tr('★ Usar')}</button>`);
+    if(m.present)b.push(`<button type="button" class="ibtn" title="${esc(tr('Analizar GGUF'))}" onclick="admInfo(${ja(m.id)})">ℹ</button>`);
+    if(m.kind==='custom'||m.present||m.partial)b.push(`<button type="button" class="ibtn" title="${esc(m.kind==='custom'?tr('Quitar de la lista'):tr('Borrar el fichero'))}" onclick="admRemove(${ja(m.id)})">🗑</button>`);
+    return `<tr class="${m.active?'active':''}"><td>${m.active?'★':''}</td><td>${esc(m.label)}</td><td><code>${esc(m.alias)}</code></td>
+      <td>${esc(m.size_hint)}</td><td>${estado}</td><td class="nt">${esc(m.notes)}</td><td class="act">${b.join(' ')}</td></tr>`}).join('');
+  // ajustes (no pisar lo que se está editando)
+  if(!adm.dirty)admRenderSettings();
+  // instalación del motor
+  const ec=e.cfg,dm=e.default_method==='source'?tr('compilar'):tr('binarios oficiales');
+  $('tb-eng-method').innerHTML=[['auto',tr('Automático (aquí: {m})',{m:dm})],['prebuilt',tr('Binarios oficiales de GitHub (rápido, sin compilador)')],['source',tr('Compilar desde código (más rápido; requiere compilador)')]]
+    .map(([v,l])=>`<label><input type="radio" name="tb-meth" value="${v}" ${ec.method===v?'checked':''}/> ${esc(l)}</label>`).join('');
+  if(document.activeElement!==$('tb-eng-ver'))$('tb-eng-ver').value=ec.version||'';
+  $('tb-eng-repo').value=ec.source_repo||'upstream';
+  // servidores MCP
+  $('tb-mcp-root').innerHTML='· <code>'+esc(st.mcp_root)+'</code>';
+  $('tb-mcp').innerHTML=st.mcp.length?st.mcp.map(m=>{
+    const est=(m.up?(m.pid?'<span class="dot ok"></span> '+tr('en marcha'):'<span class="dot ok"></span> '+tr('en marcha (externo)')):(m.managed?'<span class="dot"></span> '+tr('parado'):'<span class="dot"></span> '+tr('sin lanzador')))
+      +(m.setup?' <span class="badge setup" title="'+esc(tr('Ábrelo en el panel 📚 de la izquierda para terminar'))+'">'+tr('⚙ pendiente de configurar')+'</span>':'');
+    const b=[];if(m.managed&&!m.up)b.push(`<button type="button" class="btn sm" onclick="admMcp('start',${ja(m.key)})">▶</button>`);
+    if(m.pid)b.push(`<button type="button" class="btn sm" onclick="admMcp('stop',${ja(m.key)})">■</button>`);
+    return `<tr><td><strong>${esc(m.display_name)}</strong> <span class="tb-hint">${esc(m.key)}${m.enabled?'':' · '+tr('desactivado')}</span></td><td style="white-space:nowrap">${est}</td><td><code>${esc(m.url||'—')}</code></td><td class="act" title="${esc(m.log)}">${b.join(' ')}</td></tr>`}).join('')
+    :'<tr><td colspan="4" class="tb-hint">'+tr('No hay servidores en la carpeta MCP.')+'</td></tr>';
+  // servicios antiguos en segundo plano
+  const bg=st.background_services||[];$('tb-bg').style.display=bg.length?'':'none';
+  if(bg.length)$('tb-bg').innerHTML=`<h4>${tr('⚠ Servicios en segundo plano ({n})',{n:bg.length})}</h4><div class="tb-sub">${tr('Arrancan programas de {d} por su cuenta y se quedan activos aunque no uses KASAII. Ya no hacen falta: KASAII los arranca al abrirse y los para al apagarse.',{d:'<code>'+esc(st.ia_dir)+'</code>'})}</div>`+
+    '<ul style="margin:0 0 10px;padding-left:18px;font-size:13px">'+bg.map(s=>`<li><code>${esc(s.name)}</code> · ${esc(s.kind)}${s.active?' · '+tr('activo'):''}<span class="tb-hint"> — ${tr('para volver a activarlo:')} <code>${esc(s.restore)}</code></span></li>`).join('')+'</ul>'+
+    '<button type="button" class="btn primary sm" onclick="admServices()">'+tr('Desactivarlos (reversible)')+'</button>';
+  admRenderCatalog(st);
+  // sesión
+  const se=st.session;$('tb-shortcuts').textContent=st.shortcuts?tr('Rehacer iconos'):tr('Crear iconos de escritorio y menú');
+  $('tb-ses-t').innerHTML=(se.shutting_down?tr('Apagando…'):
+    (s.running&&se.session.engine_idle_minutes?tr('El motor se dormirá en {n} min si no se usa.',{n:Math.ceil(se.sleeps_in_s/60)}):'')+
+    (se.events.length?'<br>'+tr('Último:')+' '+esc(se.events[se.events.length-1]):''));
+  $('tb-sys').innerHTML=`${esc(st.os)} ${esc(st.arch||'')} · IA_DIR <code>${esc(st.ia_dir)}</code> · KASAII ${esc(st.version)}`+
+    (st.legacy_service?'<br>'+tr('⚠ Hay un servicio antiguo «maple-server» (de sistema). «Instalar Maple» se ofrece a quitarlo.'):'');
+}
+function admRenderCatalog(st){
+  const c=st.catalog||{rows:[]},u=st.update||{};
+  // botón «Actualizar»: solo existe si hay una release más nueva
+  const ub=$('tb-update-btn');ub.style.display=u.available?'':'none';$('tb-off-btn').style.marginLeft=u.available?'0':'auto';
+  if(u.available){ub.textContent=tr('⬆ Actualizar a {v}',{v:u.latest});ub.title=tr('KASAII {v} disponible (tienes {c})',{v:u.latest,c:u.current})+(u.notes?'\n\n'+u.notes.slice(0,600):'')}
+  const nNew=c.rows.filter(r=>r.new).length,nUpd=c.rows.filter(r=>r.update).length;
+  const hc=$('tb-head-cat');hc.style.display=(nNew||nUpd)?'':'none';
+  hc.textContent='🧩 '+[nNew?tn(nNew,'{n} nuevo','{n} nuevos'):'',nUpd?tn(nUpd,'{n} por actualizar','{n} por actualizar'):''].filter(Boolean).join(' · ');
+  $('tb-cat-src').textContent=c.configured?('· '+(c.source==='remoto'?'GitHub':tr('incluido en KASAII'))+(c.updated?' · '+c.updated:'')+(c.fetched_at?' · '+tr('comprobado {d}',{d:fmtDT(c.fetched_at*1000)}):'')):'';
+  $('tb-cat-msg').innerHTML=!c.configured?tr('Aún no está configurado el repositorio de KASAII en GitHub (ajuste {k} en {f}). Cuando lo esté, aquí aparecerán los servidores que se pueden instalar.',{k:'<code>kasaii.github_repo</code>',f:'<code>maple_config.json</code>'}):
+    c.error?tr('⚠ No se pudo descargar el catálogo: {e} · se muestra la última copia.',{e:esc(c.error)}):
+    c.rows.length?tr('Cada servidor se descarga de su repositorio, en la versión fijada por el catálogo, y se instala en la carpeta MCP. KASAII lo arranca solo al terminar.'):tr('El catálogo está vacío por ahora.');
+  const busy=adm.jobRunning;
+  $('tb-cat').innerHTML=c.rows.map(r=>{
+    const b=[],tags=[];
+    if(r.new)tags.push('<span class="badge new">'+tr('NUEVO')+'</span>');
+    if(r.update)tags.push(`<span class="badge upd">${esc(r.installed_ref||'?')} → ${esc(r.ref)}</span>`);
+    else if(r.installed)tags.push(`<span class="badge ok">${tr('✔ instalado')}${r.installed_ref?' '+esc(r.installed_ref):''}</span>`);
+    if(r.setup)tags.push('<span class="badge setup">'+tr('⚙ pendiente de configurar')+'</span>');
+    if(!r.compatible)tags.push(`<span class="badge">${tr('requiere KASAII {v}',{v:esc(r.min_kasaii)})}</span>`);
+    const dis=busy||!r.compatible?' disabled':'';
+    if(!r.installed)b.push(`<button type="button" class="btn primary sm"${dis} onclick="admCatInstall(${ja(r.id)})">${tr('⬇ Instalar')}</button>`);
+    else{if(r.update)b.push(`<button type="button" class="btn primary sm"${dis} onclick="admCatInstall(${ja(r.id)},true)">${tr('⬆ Actualizar')}</button>`);
+      b.push(`<button type="button" class="btn sm"${busy?' disabled':''} onclick="admCatRemove(${ja(r.id)})">${tr('🗑 Desinstalar')}</button>`)}
+    if(r.homepage)b.push(`<a class="tb-hint" href="${esc(r.homepage)}" target="_blank" rel="noopener">${tr('código ↗')}</a>`);
+    return `<div class="cat-item"><div class="ct"><span class="ci">${esc(r.icon)}</span><span>${esc(r.name)}</span><span class="tb-hint">${esc(r.ref||'')}</span></div>
+      <div class="cb">${tags.join(' ')}</div><div class="cd">${esc(r.description)}</div>
+      ${r.system_deps||r.size?`<div class="cm">${r.size?'📦 '+esc(r.size):''}${r.system_deps&&r.size?' · ':''}${r.system_deps?tr('Necesita: {d}',{d:esc(r.system_deps)}):''}</div>`:''}
+      <div class="cb">${b.join(' ')}</div></div>`}).join('');
+  $('tb-upd').innerHTML=!u.configured?'':u.available?tr('⬆ Hay una versión nueva de KASAII: {v} (tienes {c})',{v:`<strong>${esc(u.latest)}</strong>`,c:esc(u.current)})+(u.url?` · <a href="${esc(u.url)}" target="_blank" rel="noopener">${tr('novedades ↗')}</a>`:'')+(u.appimage?' · '+tr('descárgala desde la página (AppImage)'):''):
+    `KASAII ${esc(u.current)} · ${u.latest?tr('es la última versión'):tr('sin releases publicadas todavía')}`+(u.checked_at?' · '+tr('comprobado {d}',{d:fmtDT(u.checked_at*1000)}):'')+(u.error?' · ⚠ '+esc(u.error):'');
+  // al abrir el panel, los «nuevos» dejan de serlo
+  if(nNew&&state.open==='top'&&!adm.seenSent){adm.seenSent=true;setTimeout(()=>admPost('catalog/seen').catch(()=>{}),4000)}
+}
+async function admCatRefresh(){const b=$('tb-cat-refresh');b.disabled=true;b.textContent=tr('Comprobando…');
+  try{await admPost('catalog/refresh');adm.seenSent=false}catch(e){admErr(e)}finally{b.disabled=false;b.textContent=tr('↻ Comprobar novedades');admLoad()}}
+async function admCatInstall(id,upd){const r=adm.st.catalog.rows.find(x=>x.id===id);if(!r)return;
+  if(!confirm((upd?tr('¿Actualizar {name} {ref}?',{name:r.name,ref:r.ref||''}):tr('¿Instalar {name} {ref}?',{name:r.name,ref:r.ref||''}))+'\n\n'+tr('Se descargará de:')+'\n'+(r.repo||r.homepage||'')+'\n\n'+tr('y se ejecutará su instalador en este equipo.')+(r.system_deps?'\n\n'+tr('Necesita: {d}',{d:r.system_deps}):'')+(upd?'\n\n'+tr('Sus datos y su configuración se conservan.'):'')))return;
+  try{await admPost('catalog/install',{id})}catch(e){admErr(e)}}
+async function admCatRemove(id){const r=adm.st.catalog.rows.find(x=>x.id===id);if(!r)return;
+  if(!confirm(tr('¿Desinstalar {name}?',{name:r.name})+'\n\n'+tr('Se para y su carpeta se mueve a MCP/.papelera (sus datos no se pierden; puedes borrarla después).')))return;
+  try{await admPost('catalog/uninstall',{id})}catch(e){admErr(e)}}
+async function admUpdate(){const u=(adm.st||{}).update||{};if(!u.available)return;
+  if(u.appimage){window.open(u.url,'_blank','noopener');return}
+  if(!confirm(tr('¿Actualizar KASAII de {c} a {v}?',{c:u.current,v:u.latest})+'\n\n'+tr('Se descarga desde GitHub y la WebUI se reinicia; esta página se recargará sola. Los chats, modelos y servidores MCP no se tocan.')))return;
+  try{await admPost('update')}catch(e){admErr(e)}}
+function admRenderSettings(){
+  const st=adm.st,v=st.settings;
+  $('tb-set').innerHTML=SET_FIELDS.map(([sec,key,label,type,extra])=>{
+    const val=v[sec][key],id=`tb-s-${sec}-${key}`;
+    if(type==='select')return `<label>${esc(label)}<select id="${id}" data-sec="${sec}" data-key="${key}" onchange="adm.dirty=true">`+
+      extra.split(',').map(o=>`<option value="${esc(o)}" ${String(val??'')===o?'selected':''}>${esc(o||tr('(por defecto)'))}</option>`).join('')+'</select></label>';
+    return `<label>${esc(label)}<input id="${id}" type="number" step="any" data-sec="${sec}" data-key="${key}" value="${val??''}" placeholder="${esc(extra)}" oninput="adm.dirty=true"/></label>`}).join('')+
+     `<label>${tr('Puerto de la WebUI')}<input id="tb-s-webui" type="number" value="${st.webui_port}" oninput="adm.dirty=true"/></label>`;
+  const ss=v.session||{};
+  $('tb-ses-form').innerHTML=
+    `<label>${tr('Dormir el motor tras (min sin uso · 0 = nunca)')}<input type="number" min="0" data-sec="session" data-key="engine_idle_minutes" value="${ss.engine_idle_minutes??10}" oninput="adm.dirty=true"/></label>`+
+    `<label>${tr('Apagar KASAII sin pestañas abiertas tras (min · 0 = nunca)')}<input type="number" min="0" data-sec="session" data-key="shutdown_minutes" value="${ss.shutdown_minutes??10}" oninput="adm.dirty=true"/></label>`+
+    `<label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" data-sec="session" data-key="start_engine" ${ss.start_engine!==false?'checked':''} onchange="adm.dirty=true"/> ${tr('Arrancar el motor al abrir KASAII')}</label>`+
+    `<label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" data-sec="session" data-key="start_mcp" ${ss.start_mcp!==false?'checked':''} onchange="adm.dirty=true"/> ${tr('Arrancar los servidores MCP al abrir')}</label>`;
+}
+async function admSave(restart){
+  const body={restart};
+  document.querySelectorAll('#top [data-sec]').forEach(el=>{(body[el.dataset.sec]=body[el.dataset.sec]||{})[el.dataset.key]=el.type==='checkbox'?el.checked:el.value});
+  const oldWeb=adm.st.webui_port;body.webui_port=$('tb-s-webui').value;
+  try{const d=await admPost('settings',body);adm.dirty=false;
+    $('tb-set-msg').textContent=restart&&!d.job?tr('Guardado (el motor no estaba en marcha).'):tr('Guardado.');
+    if(String(oldWeb)!==String(body.webui_port))alert(tr('Puerto de la WebUI cambiado. Se aplicará al reiniciar la WebUI (kasaii webui restart) en {u}',{u:'http://127.0.0.1:'+body.webui_port}));
+    await admLoad();loadMeta().catch(()=>{})}catch(e){admErr(e)}
+}
+async function admSrv(a){
+  try{if(a==='stop'&&!confirm(tr('¿Detener el motor? El chat dejará de responder.')))return;
+    $('tb-srv-t').textContent=a==='start'?tr('Arrancando…'):a==='stop'?tr('Deteniendo…'):tr('Reiniciando…');
+    await admPost('server/'+a);setTimeout(admLoad,400)}catch(e){admErr(e);admLoad()}}
+async function admDownload(id){try{await admPost('model/download',{id})}catch(e){admErr(e)}}
+async function admUse(id){try{await admPost('model/use',{id});await admLoad();loadMeta().catch(()=>{})}catch(e){admErr(e)}}
+async function admInfo(id){try{const d=await api('/api/admin/model/info?id='+encodeURIComponent(id));alert(d.path+'\n\n'+d.summary)}catch(e){admErr(e)}}
+async function admRemove(id){
+  const m=adm.st.models.find(x=>x.id===id);if(!m)return;
+  const q=m.kind==='custom'?(m.external?tr('¿Quitar «{m}» de la lista? (tu fichero no se borra)',{m:m.label}):tr('¿Quitar «{m}» y borrar su fichero descargado?',{m:m.label}))
+    :tr('¿Borrar el fichero de {m}?',{m:m.label});
+  if(!confirm(q))return;try{await admPost('model/remove',{id});await admLoad();loadMeta().catch(()=>{})}catch(e){admErr(e)}}
+async function admAdd(){
+  const source=$('tb-add-src').value.trim();if(!source){$('tb-add-src').focus();return}
+  try{await admPost('model/add',{source,alias:$('tb-add-alias').value.trim(),use:$('tb-add-use').checked,allow_non_ternary:$('tb-add-any').checked});
+    $('tb-add-src').value='';$('tb-add-alias').value=''}catch(e){admErr(e)}}
+function engChoice(){const r=document.querySelector('input[name=tb-meth]:checked');
+  return {method:r?r.value:'auto',source_repo:$('tb-eng-repo').value,version:$('tb-eng-ver').value.trim()}}
+async function admEngine(){if(!confirm(tr('¿Instalar o actualizar el motor llama.cpp? Si compila, puede tardar 5-15 min.')))return;
+  try{await admPost('engine/install',engChoice())}catch(e){admErr(e)}}
+async function admInstall(){
+  try{await admPost('install',{method:engChoice().method})}catch(e){admErr(e)}}
+async function admMcp(a,key){try{const d=await admPost('mcp/'+a,key?{key}:{});if(!d.job)setTimeout(admLoad,300)}catch(e){admErr(e)}}
+async function admServices(){if(!confirm(tr('¿Desactivar estos servicios en segundo plano? Se puede deshacer (se muestra cómo).')))return;try{await admPost('services/disable')}catch(e){admErr(e)}}
+async function admShortcuts(){try{await admPost('shortcuts')}catch(e){admErr(e)}}
+function kOff(msg){if(msg)$('k-off-p').textContent=msg;$('k-off').style.display='flex';adm.off=true;
+  // cuando KASAII se vuelva a abrir (desde su icono), esta pestaña se recarga sola
+  clearInterval(adm.backTimer);adm.backTimer=setInterval(async()=>{try{const r=await fetch('/api/apps',{cache:'no-store'});if(r.ok)location.reload()}catch(e){}},3000)}
+async function admShutdown(){
+  if(!confirm(tr('¿Apagar KASAII? Se paran el motor, los servidores MCP que arrancó y esta WebUI.')))return;
+  try{await admPost('shutdown')}catch(e){}kOff()}
+async function kBeat(){
+  if(adm.off)return;
+  try{const r=await fetch('/api/admin/heartbeat');if(!r.ok)throw 0;adm.beatFail=0}
+  catch(e){if(++adm.beatFail>=2)kOff(tr('KASAII no responde: se ha apagado o se ha cerrado. Vuelve a abrirlo con su icono.'))}}
+adm.beatFail=0;setInterval(kBeat,30000);kBeat();
+async function admCancel(){try{await admPost('job/cancel')}catch(e){admErr(e)}}
+function admHideJob(){adm.hideJob=true;$('tb-job').style.display='none'}
+function admWatch(job){
+  if(adm.jobId!==job.id){adm.jobId=job.id;adm.jobSince=0;$('tb-log').textContent='';adm.hideJob=false}
+  adm.jobRunning=true;admJobRender(job);clearTimeout(adm.jobTimer);adm.jobTimer=setTimeout(admPoll,500)}
+async function admPoll(){
+  let d;try{d=await api('/api/admin/job?since='+adm.jobSince)}catch(e){adm.jobTimer=setTimeout(admPoll,2000);return}
+  const j=d.job;if(!j)return;admJobRender(j);
+  if(j.state==='running')adm.jobTimer=setTimeout(admPoll,700);
+  else{adm.jobRunning=false;admLoad();loadMeta().catch(()=>{});loadMcp().catch(()=>{});appsLoad().catch(()=>{});
+    if(j.state==='error'){$('tb-log-wrap').open=true}}}
+function admJobRender(j){
+  if(j.lines&&j.lines.length){const lg=$('tb-log');const atEnd=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;
+    lg.textContent+=j.lines.join('\n')+'\n';if(lg.textContent.length>200000)lg.textContent=lg.textContent.slice(-150000);
+    if(atEnd)lg.scrollTop=lg.scrollHeight}
+  adm.jobSince=j.next;
+  const run=j.state==='running';
+  if(!adm.hideJob)$('tb-job').style.display='';
+  $('tb-job-title').textContent=j.title;
+  $('tb-job-state').textContent=run?tr('en curso · {s} s',{s:Math.round(j.elapsed)}):j.state==='done'?tr('✔ terminado'):j.state==='cancelled'?tr('cancelado'):'❌ '+(j.error||tr('error'));
+  $('tb-job-state').className=j.state==='error'?'err':'tb-hint';
+  $('tb-job-cancel').style.display=run?'':'none';$('tb-job-close').style.display=run?'none':'';
+  const pr=$('tb-job-prog');
+  if(run&&j.progress&&j.progress.total){pr.value=1000*j.progress.done/j.progress.total;$('tb-job-prog-t').textContent=`${j.progress.label} · ${Math.round(100*j.progress.done/j.progress.total)} % · ${j.progress.text}`}
+  else if(run){pr.removeAttribute('value');$('tb-job-prog-t').textContent=j.progress?`${j.progress.label} · ${j.progress.text}`:''}
+  else{pr.value=j.state==='done'?1000:0;$('tb-job-prog-t').textContent=''}
+  const hj=$('tb-head-job');hj.style.display=run?'':'none';
+  if(run)hj.textContent='⏳ '+j.title+(j.progress&&j.progress.total?` ${Math.round(100*j.progress.done/j.progress.total)} %`:'');
+}
+loadCfg();setTheme(document.documentElement.dataset.theme||'dark');
+loadMeta().catch(console.error);loadMcp().catch(console.error);appsLoad().catch(()=>{});
+setInterval(()=>{if(!document.hidden){appsLoad().catch(()=>{});loadMcp().catch(()=>{})}},10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){appsLoad().catch(()=>{});loadMcp().catch(()=>{})}});
+admLoad().catch(()=>{});
+setInterval(()=>{if(!adm.jobRunning&&(state.open==='top'||!adm.tick||Date.now()-adm.tick>10000)){adm.tick=Date.now();admLoad().catch(()=>{})}},3000);
+</script></body></html>
+"""
+
+
+DEFAULT_CSS = r"""/* maple-webui-style: 4 — Edita este fichero y recarga la página. Bórralo para regenerarlo con los valores por defecto. */
+:root{--bg:#0f0f10;--bg2:#17171a;--bg3:#1e1e22;--border:#2a2a30;--text:#e8e8ed;--muted:#9a9aa3;
+--accent:#6c8cff;--accent2:#3d5afe;--danger:#ff6b6b;--good:#3dd68c;--warn:#f0b429;--radius:12px;--strip:36px;--hist-w:280px;
+--user-bg:#1a2238;--user-bd:#2a3a60;--ctx-bg:#1a2a1a;--ctx-bd:#2a4a2a;--acc-bg:#141418;--soft:#c8c8d0;--slider-off:#3a3a44;
+--link-soft:#6a7aaa;--drag-bg:#1a2030;--frame-bg:#1a1a1e;--code-bg:#0c0c0e;color-scheme:dark}
+:root[data-theme=light]{--bg:#f4f5f8;--bg2:#ffffff;--bg3:#eceef3;--border:#d3d7df;--text:#1b1d22;--muted:#5d6471;
+--accent:#3d5afe;--accent2:#3d5afe;--danger:#d63a3a;--good:#168a52;--warn:#a96a08;
+--user-bg:#e4ebff;--user-bd:#b9c8f4;--ctx-bg:#e6f4e6;--ctx-bd:#b4d9b4;--acc-bg:#f1f3f7;--soft:#3a404d;--slider-off:#b7bcc7;
+--link-soft:#5266a3;--drag-bg:#e8eeff;--frame-bg:#e9ecf1;--code-bg:#e9ebf0;color-scheme:light}
+*{box-sizing:border-box}html,body{height:100%;margin:0;background:var(--bg);color:var(--text);
+font-family:ui-sans-serif,system-ui,sans-serif}
+#app{display:grid;height:100%;position:relative;overflow:hidden;
+grid-template-rows:minmax(0,1fr) var(--strip);grid-template-columns:var(--strip) var(--strip) minmax(0,1fr) var(--strip);
+transition:grid-template-rows .28s ease,grid-template-columns .28s ease}
+#app.hist-open{grid-template-columns:var(--hist-w) var(--strip) minmax(0,1fr) var(--strip)}
+#app.left-open{grid-template-columns:var(--strip) minmax(0,1fr) 0 var(--strip)}
+#app.right-open{grid-template-columns:var(--strip) var(--strip) 0 minmax(0,1fr)}
+#app.bottom-open{grid-template-rows:var(--strip) minmax(0,1fr)}
+.panel{background:var(--bg2);border:1px solid var(--border);min-height:0;min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.panel .panel-head{flex:0 0 var(--strip);display:flex;align-items:center;gap:8px;padding:0 10px;cursor:pointer;user-select:none;
+background:var(--bg3);border-bottom:1px solid var(--border);font-size:13px;font-weight:600;min-height:var(--strip)}
+.panel .panel-head .chev{margin-left:auto;color:var(--muted);font-size:12px}
+.panel .panel-body{flex:1;min-height:0;overflow:auto;padding:12px;display:none}
+#app.bottom-open #bottom .panel-body,#app.left-open #left .panel-body,#app.right-open #right .panel-body,#app.hist-open #hist .panel-body{display:block}
+#hist{grid-row:1;grid-column:1}#left{grid-row:1;grid-column:2}#right{grid-row:1;grid-column:4}#bottom{grid-row:2;grid-column:1/-1}
+#app:not(.hist-open) #hist .hname,#app:not(.hist-open) #hist .chev{display:none}
+#app:not(.hist-open) #hist .panel-head{justify-content:center;padding:0}
+#center{grid-row:1;grid-column:3;overflow:hidden;background:var(--bg);display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--border);border-right:1px solid var(--border)}
+.muted{color:var(--muted);font-size:13px}.pill{background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:2px 10px;font-size:12px}
+#messages{flex:1;overflow:auto;padding:20px 16px 12px;display:flex;flex-direction:column;gap:14px}
+.msg{max-width:820px;width:100%;margin:0 auto;padding:12px 14px;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg2);line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.msg.user{background:var(--user-bg);border-color:var(--user-bd)}.msg.assistant{background:var(--bg3)}
+.msg .meta{font-size:11px;color:var(--muted);margin-bottom:6px;display:flex;gap:10px;flex-wrap:wrap}
+.msg.context{background:var(--ctx-bg);border-color:var(--ctx-bd);font-size:13px}
+#composer{max-width:820px;width:100%;margin:0 auto 12px;padding:0 16px;display:flex;gap:8px;align-items:flex-end}
+#composer textarea{flex:1;resize:none;min-height:48px;max-height:160px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;font:inherit;outline:none}
+#composer button.send{background:var(--accent2);color:#fff;border:none;border-radius:var(--radius);padding:0 18px;min-height:48px;font-weight:600;cursor:pointer}
+#composer button.send:disabled{opacity:.5}
+.empty{text-align:center;color:var(--muted);margin-top:18vh;font-size:14px}.err{color:var(--danger)}
+details.acc{margin:8px 0;border:1px solid var(--border);border-radius:10px;background:var(--acc-bg);overflow:hidden}
+details.acc>summary{cursor:pointer;padding:8px 12px;font-size:12px;color:var(--muted);font-weight:600;list-style:none;user-select:none}
+details.acc>summary::-webkit-details-marker{display:none}
+details.acc>summary::before{content:"▸ ";color:var(--accent)}
+details.acc[open]>summary::before{content:"▾ "}
+.acc-body{padding:10px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--soft);white-space:pre-wrap;max-height:320px;overflow:auto}
+.acc-body pre{margin:6px 0 12px;padding:8px;background:var(--bg);border-radius:8px;overflow:auto;font-size:11px}
+.acc-label{font-size:11px;color:var(--muted);text-transform:uppercase}
+details.acc.nested{margin:8px 0;background:var(--bg2)}
+.mcp-item{display:flex;gap:10px;padding:10px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;background:var(--bg3)}
+.mcp-item .name{font-weight:600;font-size:14px}.mcp-item .desc{font-size:12px;color:var(--muted)}.mcp-item .url{font-size:11px;color:var(--link-soft);word-break:break-all}
+.switch{position:relative;width:42px;height:24px;flex-shrink:0}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;background:var(--slider-off);border-radius:999px;cursor:pointer}
+.slider:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked+.slider{background:var(--accent2)}
+.switch input:checked+.slider:before{transform:translateX(18px)}
+.cfg-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:14px;font-size:13px;color:var(--muted)}
+.cfg-row input{background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 8px;font:inherit}
+.btn{background:var(--bg3);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:12px}
+.btn:hover{border-color:var(--accent)}.btn.primary{background:var(--accent2);border-color:var(--accent2);color:#fff}
+.btn.danger{border-color:var(--danger);color:var(--danger)}
+h4{margin:12px 0 8px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.rag-info{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px}
+.rag-stat{background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:10px}
+.rag-stat .n{font-size:18px;font-weight:700}.rag-stat .l{font-size:11px;color:var(--muted)}
+.search-row{display:flex;gap:8px;margin-bottom:12px}
+.search-row input{flex:1;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:10px 12px;font:inherit}
+.hit{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--bg3);cursor:default}
+.hit:hover{border-color:var(--accent)}
+.hit .title{font-weight:600;font-size:13px}
+.hit .meta{font-size:11px;color:var(--muted);margin:4px 0}
+.hit .preview{font-size:12px;color:var(--soft);margin:6px 0;white-space:pre-wrap}
+.hit .actions{display:flex;gap:8px;margin-top:8px}
+.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:10px;border:1px solid var(--border)}
+.badge.alta{color:var(--good);border-color:var(--good)}.badge.media{color:var(--warn);border-color:var(--warn)}.badge.baja{color:var(--danger);border-color:var(--danger)}
+.file-row{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--bg3);font-size:12px}
+.file-row .nm{word-break:break-all}.file-row .st{color:var(--muted);flex-shrink:0}
+.drop{border:2px dashed var(--border);border-radius:12px;padding:20px;text-align:center;color:var(--muted);margin-bottom:12px;cursor:pointer}
+.drop.drag{border-color:var(--accent);color:var(--accent);background:var(--drag-bg)}
+
+.proc-table{width:100%;border-collapse:collapse;font-size:12px}
+.proc-table th{text-align:left;color:var(--muted);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--border)}
+.proc-table td{padding:8px;border-bottom:1px solid var(--border);vertical-align:middle}
+.proc-table tr:hover td{background:var(--bg3)}
+.proc-table a{color:var(--accent);text-decoration:none}
+.proc-table a:hover{text-decoration:underline}
+.proc-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+
+.section{margin-bottom:16px}
+#composer{flex-direction:column;align-items:stretch;gap:6px}
+#composer .crow{display:flex;gap:8px;align-items:flex-end}
+#composer .ctools{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+#composer button.send.stop{background:var(--danger)}
+.switch.sm{width:34px;height:20px}.switch.sm .slider:before{width:14px;height:14px}.switch.sm input:checked+.slider:before{transform:translateX(14px)}
+.msg-actions{display:flex;gap:6px;margin-top:8px;opacity:.55;transition:opacity .15s}.msg:hover .msg-actions{opacity:1}
+.ibtn{background:transparent;border:1px solid var(--border);color:var(--muted);border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer}
+.ibtn:hover{color:var(--text);border-color:var(--accent)}
+body.busy .ibtn[data-a=edit]{display:none}
+.edit-ta{width:100%;min-height:60px;resize:vertical;background:var(--bg);color:var(--text);border:1px solid var(--accent);border-radius:8px;padding:8px;font:inherit;outline:none}
+#cbody{flex:1;display:flex;min-height:0}
+#chatcol{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+#mappane{display:none;flex:0 0 45%;min-width:0;flex-direction:column;border-left:1px solid var(--border);background:var(--bg2)}
+#cbody.map-open #mappane{display:flex}
+.mp-head{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:12px}
+.mp-head input[type=search]{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 8px;font:inherit}
+.mp-ctx{color:var(--muted);white-space:nowrap}
+#mp-msg:not(:empty){padding:8px 12px;border-bottom:1px solid var(--border)}
+#mp-frame{flex:1;border:0;width:100%;background:var(--frame-bg)}
+@media(max-width:900px){#cbody{flex-direction:column}#mappane{flex:0 0 45%;border-left:0;border-top:1px solid var(--border)}}
+/* ── Markdown en las respuestas ── */
+.msg .answer.md{white-space:normal}
+.md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
+.md p{margin:.55em 0}
+.md h1,.md h2,.md h3,.md h4,.md h5,.md h6{margin:.9em 0 .4em;line-height:1.25;text-transform:none;letter-spacing:0;color:var(--text)}
+.md h1{font-size:1.4em}.md h2{font-size:1.25em}.md h3{font-size:1.12em}.md h4,.md h5,.md h6{font-size:1em}
+.md ul,.md ol{margin:.4em 0;padding-left:1.5em}.md li{margin:.15em 0}.md li>p{margin:.2em 0}
+.md a{color:var(--accent)}
+.md code{background:var(--code-bg);padding:1px 5px;border-radius:5px;font-size:.92em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.md pre.code{background:var(--code-bg);border:1px solid var(--border);padding:10px 12px;border-radius:8px;overflow:auto;white-space:pre;margin:.6em 0}
+.md pre.code code{background:none;padding:0;font-size:12.5px}
+.md blockquote{margin:.6em 0;padding:2px 12px;border-left:3px solid var(--accent);color:var(--soft)}
+.md hr{border:0;border-top:1px solid var(--border);margin:.9em 0}
+.md .tbl{overflow-x:auto;margin:.6em 0}
+.md table{border-collapse:collapse;font-size:.95em}
+.md th,.md td{border:1px solid var(--border);padding:4px 10px;text-align:left}.md th{background:var(--bg3)}
+.msg-actions{flex-wrap:wrap}
+.btn.sm{padding:2px 10px;font-size:11px}
+/* ── Historial de conversaciones ── */
+.chat-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;margin-bottom:6px;background:var(--bg3)}
+.chat-row.active{border-color:var(--accent)}
+.chat-main{flex:1;min-width:0;cursor:pointer}
+.chat-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-date{font-size:11px;color:var(--muted)}
+/* ── Mapa: contenedor y pantalla completa ── */
+#mp-wrap{position:relative;flex:1;min-height:0;display:flex}
+.mp-full{position:absolute;top:10px;left:10px;z-index:5;width:32px;height:32px;display:flex;align-items:center;justify-content:center;
+border:1px solid var(--border);border-radius:8px;background:var(--bg2);color:var(--text);opacity:.88;cursor:pointer;padding:0}
+.mp-full:hover{opacity:1;border-color:var(--accent)}
+#mappane.pseudo-full{position:fixed;inset:0;z-index:1000;flex:none;width:100vw;height:100vh;border:0}
+#mappane:fullscreen{width:100vw;height:100vh;border:0;background:var(--bg2)}
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MapleWebUI/0.5"
+    def log_message(self, fmt, *args):
+        print("[%s] %s" % (self.log_date_time_string(), fmt % args))
+    def _send(self, code, body, content_type="text/html; charset=utf-8"):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def _guard(self) -> bool:
+        """Anti DNS-rebinding / CSRF: solo Host y Origin locales."""
+        allowed = {"127.0.0.1", "localhost", "::1"} | {h for h in os.environ.get("WEBUI_ALLOWED_HOSTS", "").split(",") if h}
+        host = urlparse("//" + (self.headers.get("Host") or "")).hostname
+        origin = self.headers.get("Origin")
+        if host not in allowed or (origin and urlparse(origin).hostname not in allowed):
+            self._json(403, {"error": "forbidden"})
+            return False
+        return True
+
+    def _emit(self, ev):
+        self.wfile.write((json.dumps(ev, ensure_ascii=False) + "\n").encode())
+        self.wfile.flush()
+
+    def do_GET(self):
+        if not self._guard():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path in ("/", "/index.html"):
+            self._send(200, page_html()); return
+        if path == "/favicon.svg":
+            self._send(200, FAVICON_SVG.encode(), "image/svg+xml"); return
+        if path == "/favicon.ico":
+            self._send(200, FAVICON_ICO, "image/x-icon"); return
+        if path == "/apple-touch-icon.png":
+            self._send(200, APPLE_TOUCH_ICON, "image/png"); return
+        if path == "/style.css":
+            try:
+                css = STYLE_PATH.read_text(encoding="utf-8-sig")
+            except OSError:
+                css = DEFAULT_CSS
+            self._send(200, css.encode(), "text/css; charset=utf-8"); return
+        if path == "/api/chats":
+            self._json(200, {"chats": chat_list()}); return
+        if path.startswith("/api/chats/"):
+            data = chat_get(path[len("/api/chats/"):])
+            self._json(200 if data else 404, data or {"error": "not found"}); return
+        if path == "/api/meta":
+            self._json(200, {"maple_url": maple_url(), "model": maple_model(), "admin": admin_api() is not None,
+                "ia_dir": str(IA_DIR), "mcp_root": str(MCP_ROOT), "host": HOST, "port": PORT,
+                "lang": lang_info()}); return
+        if path == "/api/apps":
+            self._json(200, {"apps": mcp_apps(), "boot": BOOT_ID}); return
+        if path.startswith("/api/admin"):
+            mod = admin_api()
+            if mod is None:
+                self._json(503, {"error": _admin_err}); return
+            code, obj = mod.handle("GET", path, parse_qs(parsed.query), {})
+            self._json(code, obj); return
+        if path == "/api/maps":
+            self._json(200, maps_config(parse_qs(parsed.query).get("probe", ["1"])[0] != "0")); return
+        if path == "/api/mcp":
+            self._json(200, {"servers": discover_mcp_servers(), "boot": BOOT_ID}); return
+        self._json(404, {"error": "not found"})
+
+    def do_PUT(self):
+        if not self._guard():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 64 << 20:
+            self._json(413, {"error": "demasiado grande"}); return
+        body = self.rfile.read(length) if length else b""
+        if path.startswith("/api/chats/"):
+            try:
+                chat_put(path[len("/api/chats/"):], json.loads(body or b"{}"))
+            except (ValueError, OSError) as e:
+                self._json(400, {"error": str(e)}); return
+            self._json(200, {"ok": True}); return
+        self._json(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        if not self._guard():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path.startswith("/api/chats/"):
+            ok = chat_delete(path[len("/api/chats/"):])
+            self._json(200 if ok else 404, {"ok": ok}); return
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._guard():
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        if path.startswith("/api/admin/"):
+            # Cabecera propia: obliga a una comprobación CORS previa que esta WebUI nunca concede,
+            # así otra web abierta en el navegador no puede lanzar instalaciones ni descargas.
+            if self.headers.get("X-Maple-Admin") != "1":
+                self._json(403, {"error": "forbidden"}); return
+            mod = admin_api()
+            if mod is None:
+                self._json(503, {"error": _admin_err}); return
+            try:
+                body = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid json"}); return
+            code, obj = mod.handle("POST", path, parse_qs(parsed.query), body if isinstance(body, dict) else {})
+            self._json(code, obj); return
+        if path == "/api/lang":
+            if self.headers.get("X-Maple-Admin") != "1":
+                self._json(403, {"error": "forbidden"}); return
+            try:
+                body = json.loads(raw.decode() or "{}")
+            except json.JSONDecodeError:
+                body = {}
+            value = str((body or {}).get("language") or "auto").lower()
+            if value != "auto" and value not in UI_LANGS:
+                self._json(400, {"error": "invalid language"}); return
+            mod = admin_api()
+            if mod is not None and (IA_DIR / "maple_config.json").exists():
+                code, obj = mod.handle("POST", "/api/admin/language", {}, {"language": value})
+                self._json(code, obj); return
+            try:
+                _lang_file().write_text(value, encoding="utf-8")
+            except OSError as e:
+                self._json(500, {"error": str(e)}); return
+            self._json(200, {"ok": True, "language": lang_info()}); return
+        if path != "/api/chat":
+            self._json(404, {"error": "not found"}); return
+        try:
+            payload = json.loads(raw.decode() or "{}")
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid json"}); return
+        messages = payload.get("messages") or []
+        if not isinstance(messages, list) or not messages:
+            self._json(400, {"error": "messages required"}); return
+        clean: list[dict] = []
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant", "system"):
+                c = m.get("content") or ""
+                c = c if isinstance(c, str) else str(c)
+                if clean and clean[-1]["role"] == m["role"] and m["role"] != "system":
+                    clean[-1]["content"] += "\n\n" + c   # plantillas de chat exigen roles alternos
+                else:
+                    clean.append({"role": m["role"], "content": c})
+        if not clean:
+            self._json(400, {"error": "messages required"}); return
+        enabled = payload.get("enabled_mcp")
+        enabled = [str(x) for x in enabled] if isinstance(enabled, list) else []
+        web = payload.get("web") if isinstance(payload.get("web"), dict) else {}
+        try:
+            t = payload.get("temperature")
+            temperature = 0.6 if t is None else float(t)
+            max_tokens = int(payload.get("max_tokens") or 4096)
+            num_ctx = max(1000, min(int(payload.get("num_ctx") or 16384), 10_000_000))
+        except (TypeError, ValueError):
+            self._json(400, {"error": "temperature/max_tokens inválidos"}); return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        mod = admin_api()
+        with (mod.chat_active() if mod else contextlib.nullcontext()):
+            if mod:   # motor dormido o parado: se despierta y se avisa en el chat
+                try:
+                    for ev in mod.wake_events():
+                        self._emit(ev)
+                        if ev.get("type") == "error":
+                            self._emit({"type": "done"}); return
+                except ConnectionError:
+                    return
+            gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx)
+            try:
+                for ev in gen:
+                    self._emit(ev)
+            except ConnectionError:
+                pass   # el cliente pulsó «detener»: se cierra también la conexión con Maple
+            finally:
+                gen.close()
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"   # en Windows SO_REUSEADDR permitiría dos instancias en el mismo puerto
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return   # el navegador cerró la conexión: normal, sin traza
+        super().handle_error(request, client_address)
+
+
+def main():
+    _setup_console()
+    ensure_style_css()
+    try:
+        httpd = Server((HOST, PORT), Handler)
+    except OSError as e:
+        sys.exit(f"No se pudo abrir {HOST}:{PORT} ({e}). ¿Ya está en marcha? Cambia el puerto con WEBUI_PORT en webui.env.")
+    if "--open" in sys.argv[1:] or os.environ.get("WEBUI_OPEN") == "1":
+        import webbrowser
+        threading.Timer(0.8, lambda: webbrowser.open(f"http://{HOST}:{PORT}")).start()
+    print(f"KASAII WebUI → http://{HOST}:{PORT}")
+    print(f"  Maple API: {maple_url()}  (modelo: {maple_model()})")
+    print(f"  MCP root:  {MCP_ROOT}")
+    print(f"  Datos:     {DATA_DIR}  (chats/, style.css)")
+    for a in mcp_apps(probe=False):
+        print(f"  App MCP:   {a['display_name']} → {a['web_url']}")
+    mod = admin_api()
+    if mod:   # sesión: arranca motor y MCP, vigila la inactividad y sabe apagarlo todo
+        mod.session_boot(lambda: threading.Thread(target=httpd.shutdown, daemon=True).start())
+    else:
+        print(f"  Gestión:   no disponible ({_admin_err})")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nParado.")
+    httpd.server_close()
+    print("KASAII WebUI cerrada.")
+
+if __name__ == "__main__":
+    main()

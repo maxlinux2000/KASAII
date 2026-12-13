@@ -1,0 +1,31 @@
+# Al publicar una etiqueta vX.Y.Z se crea la release con kasaii-vX.Y.Z.zip,
+# que es lo que descarga el botón «Actualizar» de KASAII.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: La versión del código coincide con la etiqueta
+        run: |
+          v=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)',open('maple_ai/__init__.py').read()).group(1))")
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "maple_ai/__init__.py dice $v pero la etiqueta es $GITHUB_REF_NAME"; exit 1; }
+      - name: Comprobaciones
+        run: |
+          python3 -m py_compile maple_ai/*.py webui/app.py
+          python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','maple_ai/catalog.json','maple_ai/default_config.json')]"
+      - name: Paquete
+        run: |
+          mkdir -p dist/kasaii
+          git archive HEAD | tar -x -C dist/kasaii
+          rm -rf dist/kasaii/.github
+          cd dist && zip -qr "kasaii-$GITHUB_REF_NAME.zip" kasaii
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/kasaii-${{ github.ref_name }}.zip
+          generate_release_notes: true

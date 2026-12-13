@@ -1,0 +1,114 @@
+{
+  "_comment": "Configuración de Maple AI. La copia editable vive en $IA_DIR/maple_config.json (se crea sola). Las variables de entorno (PORT, THREADS, TEMP, ...) tienen prioridad.",
+  "active_model": "maple",
+  "kasaii": {
+    "language": "auto",
+    "github_repo": "",
+    "catalog_url": "",
+    "check_updates": true,
+    "_notes": {
+      "github_repo": "usuario/repositorio de KASAII en GitHub (p. ej. \"kasaii-ai/kasaii\"). Sirve para avisar de versiones nuevas y descargar el catálogo. También: variable KASAII_REPO.",
+      "catalog_url": "Dirección del catálogo de servidores MCP. Vacío = catalog.json de la rama main de github_repo. También: KASAII_CATALOG_URL.",
+      "language": "Idioma de la interfaz: \"auto\" (el del sistema; si no es español, inglés, francés o italiano, inglés) o es | en | fr | it. Se pasa a los servidores MCP en KASAII_LANG."
+    }
+  },
+  "models": {
+    "maple": {
+      "label": "Maple-Preview (DeepGrove)",
+      "alias": "maple-preview",
+      "variant": "tq2",
+      "dir": "maple",
+      "repo": "deepgrove/maple-preview-GGUF",
+      "download_base_url": "https://huggingface.co/deepgrove/maple-preview-GGUF/resolve/main",
+      "variants": {
+        "tq2": {
+          "file": "maple-preview-TQ2_0-head-Q4_K.gguf",
+          "min_bytes": 5300000000,
+          "approx_size": "5.3 GiB",
+          "notes": "Recomendada. TQ2_0 + cabeza Q4_K. Buen equilibrio velocidad/calidad."
+        },
+        "tq2_f16": {
+          "file": "maple-preview-TQ2_0-head-F16.gguf",
+          "min_bytes": 6000000000,
+          "approx_size": "6.0 GiB",
+          "notes": "TQ2_0 + cabeza FP16. Más calidad en la cabeza, más RAM."
+        },
+        "tq1": {
+          "file": "maple-preview-TQ1_0-head-Q4_K.gguf",
+          "min_bytes": 4700000000,
+          "approx_size": "4.7 GiB",
+          "notes": "Más compacta. Algo más lenta según DeepGrove."
+        },
+        "tq1_f16": {
+          "file": "maple-preview-TQ1_0-head-F16.gguf",
+          "min_bytes": 5100000000,
+          "approx_size": "5.1 GiB",
+          "notes": "TQ1_0 + cabeza FP16."
+        }
+      }
+    }
+  },
+  "custom_models": {},
+  "engine": {
+    "method": "auto",
+    "source_repo": "upstream",
+    "repo_url": null,
+    "ref": null,
+    "release_tag": null,
+    "bin_dir": null,
+    "_notes": {
+      "method": "auto = compilar en Linux (más rápido, -march=native) y binarios oficiales en Windows/macOS. También: prebuilt | source.",
+      "source_repo": "Solo para method=source: upstream (ggml-org) o deepgrove (fork).",
+      "ref": "Solo para method=source: SHA completo, etiqueta o rama.",
+      "release_tag": "Solo para method=prebuilt: p. ej. b7400. null = última versión.",
+      "bin_dir": "Carpeta con llama-server ya instalado (útil para un AppImage). También MAPLE_ENGINE_DIR."
+    }
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 10000,
+    "parallel_slots": 1,
+    "jinja": true,
+    "cache_reuse": 256,
+    "reasoning_format": null
+  },
+  "runtime": {
+    "threads": null,
+    "context_size": 32768,
+    "max_tokens": 8192,
+    "device": "auto",
+    "ngl": 99,
+    "n_cpu_moe": null,
+    "_notes": {
+      "threads": "null = automático (la mitad de los hilos lógicos, máx. 8). En i5-8350U, 4 es lo óptimo.",
+      "device": "auto = GPU (Metal) en Mac Apple Silicon, CPU en el resto. También: cpu | gpu."
+    }
+  },
+  "session": {
+    "engine_idle_minutes": 10,
+    "shutdown_minutes": 10,
+    "start_engine": true,
+    "start_mcp": true,
+    "_notes": {
+      "engine_idle_minutes": "El motor se para tras N minutos sin uso y se despierta solo con la siguiente pregunta. 0 = nunca.",
+      "shutdown_minutes": "Con N minutos sin ninguna pestaña de KASAII abierta se apaga todo (motor, MCP y WebUI). 0 = nunca.",
+      "start_mcp": "Al abrir KASAII se arrancan los servidores de ~/IA/MCP que tengan lanzador (start-*.sh / .bat)."
+    }
+  },
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": null,
+    "_notes": {
+      "temperature": "0.6 = valor de la comunidad. DeepGrove recomienda 1.0 en su README."
+    }
+  },
+  "notes": [
+    "Maple SIEMPRE razona: su plantilla no tiene interruptor de thinking.",
+    "Con reasoning_format=null se usa el valor por defecto de llama-server (reasoning_content separado).",
+    "Con reasoning_format=\"none\" el razonamiento queda dentro del texto como <think>...</think>.",
+    "cache_reuse: Maple usa atención de ventana (SWA); en algunas builds el servidor lo desactiva con un aviso.",
+    "context_size=32768: la caché KV es pequeña (atención de ventana); ~5.8 GiB RAM total con el modelo cargado."
+  ]
+}
