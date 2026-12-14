@@ -166,7 +166,10 @@ def start(paths: Paths, key: str, rep: Reporter, wait: float = 25.0) -> None:
     log = open(_log(paths, key), "ab")
     from . import i18n
     # KASAII_LANG: idioma de KASAII (es|en|fr|it); el servidor lo usa en sus mensajes y su interfaz
-    env = {**os.environ, "PYTHONUNBUFFERED": "1", **i18n.env_for_mcp(), **srv.env}
+    from . import engine
+    from .config import load_config
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "IA_DIR": str(paths.base), **i18n.env_for_mcp(),
+           **engine.env_for_mcp(paths, load_config(paths)), **srv.env}
     kw: dict = {"creationflags": 0x08000000 | 0x00000200} if IS_WINDOWS else {"start_new_session": True}
     p = subprocess.Popen(srv.launcher, cwd=str(srv.folder), env=env, stdin=subprocess.DEVNULL,
                          stdout=log, stderr=subprocess.STDOUT, close_fds=True, **kw)
@@ -184,6 +187,12 @@ def start(paths: Paths, key: str, rep: Reporter, wait: float = 25.0) -> None:
         if cfg.exists() and cfg.stat().st_mtime >= before:  # el servidor reescribe mcp.json con su puerto
             cur = get(paths, key)
             if is_up(cur):
+                # un servidor puede abrir el puerto y caerse justo después: comprobar que sigue vivo
+                time.sleep(1.5)
+                if p.poll() is not None:
+                    _pidfile(paths, key).unlink(missing_ok=True)
+                    tail = _tail(_log(paths, key))
+                    raise MapleError(_('MCP {display_name} se cerró al arrancar. Registro:\n{tail}', display_name=srv.display_name, tail=tail))
                 rep.log(_('✅ MCP {display_name} en {url}', display_name=cur.display_name, url=cur.url))
                 return
     rep.warn(_('MCP {display_name}: sigue arrancando tras {wait} s (registro: {log})', display_name=srv.display_name, wait=format(wait, '.0f'), log=_log(paths, key)))

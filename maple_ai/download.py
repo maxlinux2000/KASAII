@@ -27,6 +27,22 @@ def _ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
+_GH_HOSTS = ("api.github.com", "codeload.github.com", "github.com", "raw.githubusercontent.com")
+_gh_token_off = False   # el token de GitHub del entorno no sirve (401/403/404): se sigue sin él
+
+
+def _uses_gh_token(url: str) -> bool:
+    return (not _gh_token_off and bool(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+            and (urlparse(url).hostname or "") in _GH_HOSTS)
+
+
+def _drop_gh_token() -> None:
+    """Un GITHUB_TOKEN de otra cuenta o con permisos limitados hace que GitHub responda 404 incluso en
+    repositorios públicos: se reintenta sin él."""
+    global _gh_token_off
+    _gh_token_off = True
+
+
 def _headers(url: str, extra: Optional[dict] = None) -> dict:
     h = {"User-Agent": USER_AGENT}
     host = urlparse(url).hostname or ""
@@ -34,7 +50,7 @@ def _headers(url: str, extra: Optional[dict] = None) -> dict:
     if token and host.endswith("huggingface.co"):
         h["Authorization"] = f"Bearer {token}"
     gh = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if gh and host in ("api.github.com", "codeload.github.com", "github.com", "raw.githubusercontent.com"):
+    if gh and not _gh_token_off and host in _GH_HOSTS:
         h["Authorization"] = f"Bearer {gh}"   # repositorios privados del catálogo
     if host == "api.github.com":
         h.setdefault("Accept", "application/vnd.github+json")
@@ -50,6 +66,9 @@ def fetch_json(url: str, timeout: float = 30):
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 404) and _uses_gh_token(url):
+            _drop_gh_token()
+            return fetch_json(url, timeout)
         raise MapleError(_('HTTP {code} al consultar {url}', code=e.code, url=url))
     except urllib.error.URLError as e:
         raise MapleError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
@@ -74,6 +93,9 @@ def download(url: str, dest: Path, rep: Reporter, label: str = "", expected_size
         except Cancelled:
             raise
         except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404) and _uses_gh_token(url):
+                _drop_gh_token()
+                continue
             if e.code in (401, 403):
                 raise MapleError(_('Acceso denegado (HTTP {code}). Si es un repositorio privado o con licencia que aceptar, exporta HF_TOKEN=<tu token> y reintenta.', code=e.code))
             if e.code == 404:

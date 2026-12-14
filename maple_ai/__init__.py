@@ -1,2 +1,2 @@
 """KASAII: instalador y lanzador multiplataforma de llama.cpp para modelos ternarios."""
-__version__ = "2.6.0"
+__version__ = "2.6.1"

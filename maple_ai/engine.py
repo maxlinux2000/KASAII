@@ -45,6 +45,13 @@ def find_binary(paths: Paths, cfg: dict, name: str = "llama-server") -> Optional
     return None
 
 
+def env_for_mcp(paths: Paths, cfg: dict) -> dict:
+    """KASAII_LLAMA_SERVER: ruta absoluta del llama-server del motor de KASAII, para los servidores MCP que lo
+    necesiten (embeddings, reranking…). Cambia al actualizar el motor: los servidores deben leerla en cada arranque."""
+    srv = find_binary(paths, cfg)
+    return {"KASAII_LLAMA_SERVER": str(srv)} if srv else {}
+
+
 def _read_current(paths: Paths) -> dict:
     try:
         return json.loads((paths.engine / "current.json").read_text(encoding="utf-8"))

@@ -220,7 +220,8 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
         raise MapleError(_('{name}: el catálogo no dice cómo instalarlo en este sistema.', name=name))
     import os
     env = {**os.environ, "IA_DIR": str(paths.base), "KASAII": "1", "KASAII_TARGET": str(target),
-           "KASAII_VERSION": versioning.current(), "PYTHONUNBUFFERED": "1", **i18n.env_for_mcp()}
+           "KASAII_VERSION": versioning.current(), "PYTHONUNBUFFERED": "1", **i18n.env_for_mcp(),
+           **engine.env_for_mcp(paths, cfg)}
     rep.step(_('{name}: ejecutando su instalador', name=name))
     target.parent.mkdir(parents=True, exist_ok=True)
     check_run(cmd, rep, cwd=src, env=env)
@@ -261,7 +262,8 @@ def uninstall(paths: Paths, cfg: dict, sid: str, rep: Reporter, delete_data: boo
                                     "src": str(target), "folder": target.name})
     if cmd:
         rep.step(_("Ejecutando su desinstalador"))
-        check_run(cmd, rep, cwd=target, env={**os.environ, "IA_DIR": str(paths.base), "KASAII": "1", **i18n.env_for_mcp()})
+        check_run(cmd, rep, cwd=target, env={**os.environ, "IA_DIR": str(paths.base), "KASAII": "1", **i18n.env_for_mcp(),
+                                             **engine.env_for_mcp(paths, cfg)})
     if not target.exists():
         rep.log(_("✅ Desinstalado."))
         return

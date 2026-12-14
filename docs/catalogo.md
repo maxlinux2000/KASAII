@@ -43,7 +43,9 @@ Para añadir uno basta con una entrada nueva y un commit: los KASAII instalados 
 
 Marcadores en `install`/`uninstall`: `{python}` (el Python de KASAII), `{target}` (carpeta de destino),
 `{ia_dir}`, `{src}` (código descargado), `{folder}`. La orden se ejecuta dentro del código descargado, con
-`IA_DIR`, `KASAII=1`, `KASAII_TARGET` y `KASAII_VERSION` en el entorno.
+`IA_DIR`, `KASAII=1`, `KASAII_TARGET`, `KASAII_VERSION`, `KASAII_LANG` y, si el motor está instalado,
+`KASAII_LLAMA_SERVER` (ruta del `llama-server` de KASAII) en el entorno. Al arrancar, cada servidor recibe
+`IA_DIR`, `KASAII_LANG` y `KASAII_LLAMA_SERVER`.
 
 ## Requisitos para el instalador de un servidor
 
