@@ -78,16 +78,19 @@ def load(paths: Paths, cfg: dict, refresh: bool = False) -> dict:
             _cache(paths).write_text(json.dumps(cached, ensure_ascii=False), encoding="utf-8")
         except MapleError as e:
             error = str(e)
-    if cached and _valid(cached.get("data")):
-        return {"servers": cached["data"]["servers"], "source": "remoto", "url": cached.get("url"),
-                "fetched_at": cached.get("fetched_at"), "updated": cached["data"].get("updated"),
-                "error": error, "configured": bool(url)}
     try:
-        data = json.loads(BUNDLED.read_text(encoding="utf-8"))
+        bundled = json.loads(BUNDLED.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        data = {"servers": []}
-    return {"servers": data.get("servers", []), "source": "incluido", "url": url, "fetched_at": None,
-            "updated": data.get("updated"), "error": error, "configured": bool(url)}
+        bundled = {"servers": []}
+    if cached and _valid(cached.get("data")):
+        data = cached["data"]
+        # un catálogo remoto sin sección «models» (anterior a 2.7) no oculta los modelos incluidos
+        mods = data["models"] if isinstance(data.get("models"), list) else bundled.get("models", [])
+        return {"servers": data["servers"], "models": mods, "source": "remoto", "url": cached.get("url"),
+                "fetched_at": cached.get("fetched_at"), "updated": data.get("updated"),
+                "error": error, "configured": bool(url)}
+    return {"servers": bundled.get("servers", []), "models": bundled.get("models", []), "source": "incluido",
+            "url": url, "fetched_at": None, "updated": bundled.get("updated"), "error": error, "configured": bool(url)}
 
 
 def is_stale(paths: Paths) -> bool:
@@ -229,6 +232,12 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
     launcher, _env = mcpctl._launcher(target)
     if not target.is_dir() or not launcher:
         raise MapleError(_('El instalador de {name} terminó, pero en {target} no hay lanzador (start-*.sh / start-*.bat / kasaii-launch.json). Revisa el registro.', name=name, target=target))
+    try:   # copia de su ficha de la tienda (requisitos, programas externos…), para no depender de la red
+        man = json.loads((src / "kasaii.json").read_text(encoding="utf-8-sig"))
+        if isinstance(man, dict):
+            (target / ".kasaii-manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
     (target / MARKER).write_text(json.dumps({"id": sid, "ref": e.get("ref"), "repo": e.get("repo"),
                                              "installed_at": time.strftime("%Y-%m-%d %H:%M"),
                                              "kasaii": versioning.current()}, indent=1), encoding="utf-8")

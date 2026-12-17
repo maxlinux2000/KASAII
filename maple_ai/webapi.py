@@ -15,9 +15,9 @@ from collections import deque
 from typing import Any, Callable, Optional
 
 from .i18n import _
-from . import __version__, catalog, i18n, engine, gguf, installer, legacy, mcpctl, models, server, session, shortcuts, updates, webui
+from . import __version__, catalog, debate, i18n, engine, gguf, installer, legacy, mcpctl, models, server, session, shortcuts, store, updates, webui
 from .config import (DEFAULT_CONFIG_FILE, Paths, cpu_arch, load_config, os_name, save_config, settings)
-from .util import Cancelled, MapleError, Reporter, human_size
+from .util import Cancelled, MapleError, Reporter, human_size, ram_total_bytes
 
 # --------------------------------------------------------------------------- tareas
 
@@ -65,6 +65,10 @@ class JobReporter(Reporter):
 
     def progress_done(self):
         self.job.progress = None
+
+    def steps(self, done, total, label=""):
+        self.job.progress = {"done": done, "total": total, "label": label, "steps": True,
+                             "text": _("{d} de {t}", d=done, t=total)}
 
     def confirm(self, question: str, default: bool = False) -> bool:
         # En la web no se puede preguntar a mitad de tarea: las respuestas llegan con la petición
@@ -122,13 +126,24 @@ def _paths_cfg() -> tuple[Paths, dict]:
     return paths, cfg
 
 
-def _model_row(ref: models.ModelRef, active_id: str, paths: Paths) -> dict:
+def _model_row(ref: models.ModelRef, active_id: str, paths: Paths, cfg: Optional[dict] = None) -> dict:
     part = ref.path.with_name(ref.path.name + ".part")
     size = ref.path.stat().st_size if ref.path.is_file() else None
-    return {"id": ref.id, "kind": ref.kind, "label": ref.label, "alias": ref.alias, "notes": models.display_notes(ref.notes),
-            "size_hint": ref.size_hint or (human_size(size) if size else ""), "present": ref.present,
-            "partial": human_size(part.stat().st_size) if part.exists() else None,
-            "external": ref.url is None, "url": ref.url, "path": str(ref.path), "active": ref.id == active_id}
+    row = {"id": ref.id, "kind": ref.kind, "label": ref.label, "alias": ref.alias, "notes": models.display_notes(ref.notes),
+           "size_hint": ref.size_hint or (human_size(size) if size else ""), "present": ref.present,
+           "partial": human_size(part.stat().st_size) if part.exists() else None,
+           "external": ref.url is None, "url": ref.url, "path": str(ref.path), "active": ref.id == active_id}
+    if ref.kind == "catalog" and cfg is not None:
+        m = ref.meta
+        ms = models.model_settings(cfg, ref)
+        row.update(icon=str(m.get("icon") or "🧠")[:4], experimental=bool(m.get("experimental")),
+                   license=m.get("license"), attribution=m.get("attribution"), homepage=m.get("homepage"),
+                   roles=m.get("roles") or [], tools=m.get("tools"), quant=m.get("quant"),
+                   requirements=models.requirements(ref, paths, cfg),
+                   reasoning_efforts=[str(x) for x in (m.get("settings") or {}).get("reasoning_efforts") or []][:6],
+                   settings={"context_size": ms.get("context_size"), "temperature": ms.get("temperature"),
+                             "reasoning_effort": (ms.get("chat_template_kwargs") or {}).get("reasoning_effort")})
+    return row
 
 
 _EDITABLE = {
@@ -150,6 +165,7 @@ def state() -> dict:
     return {
         "version": __version__, "os": os_name(), "arch": cpu_arch(), "ia_dir": str(paths.base),
         "engine": {"installed": e["installed"], "method": e.get("method"), "version": e.get("version"),
+                   "build": e.get("build"),
                    "bin_dir": str(e["server"].parent) if e["installed"] else None,
                    "default_method": engine.default_method(),
                    "cfg": {"method": ecfg.get("method", "auto"), "source_repo": ecfg.get("source_repo", "upstream"),
@@ -166,7 +182,11 @@ def state() -> dict:
         "update": updates.check(paths, cfg, network=False),
         "legacy_service": st["legacy_service"],
         "active": {"id": active_id, "label": ref.label, "present": ref.present},
-        "models": [_model_row(r, active_id, paths) for r in models.list_models(cfg, paths)],
+        "models": [_model_row(r, active_id, paths, cfg) for r in models.list_models(cfg, paths)],
+        "ram_total_gb": round((ram_total_bytes() or 0) / 2**30, 1) or None,
+        "welcome": store.welcome(paths, cfg, e["installed"], ref.present),
+        "programs": store.programs(paths, cfg),
+        "aux": debate.aux_status(paths, cfg),
         "settings": {sec: {k: cfg.get(sec, {}).get(k) for k in keys} for sec, keys in _EDITABLE.items()},
         "webui_port": webui.port(paths),
         "language": language_state(cfg),
@@ -328,6 +348,15 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         if sub == "/job":
             since = int((query.get("since") or ["0"])[0])
             return {"job": _job.snapshot(since) if _job else None}
+        if sub == "/store":
+            paths, cfg = _paths_cfg()
+            return store.rows(paths, cfg)
+        if sub == "/debate/recipes":
+            paths, cfg = _paths_cfg()
+            return {"recipes": [debate.localized(r) for r in debate.recipes(paths)]}
+        if sub == "/debate/plan":
+            paths, cfg = _paths_cfg()
+            return debate.plan(paths, cfg, (query.get("id") or [""])[0])
         if sub == "/model/info":
             paths, cfg = _paths_cfg()
             ref = models.ref_by_id(cfg, paths, (query.get("id") or [""])[0])
@@ -391,6 +420,27 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
                 rep.log(_("Reiniciando el motor con el nuevo modelo…"))
                 _restart(rep)
         return _start_job(_('Activar {label}', label=ref.label), job)
+
+    if sub == "/model/prepare":   # para el agente: actualizar el motor si hace falta y descargar el modelo
+        ref = models.ref_by_id(cfg, paths, body.get("id") or "")
+
+        def prep(rep):
+            p, c = _paths_cfg()
+            r = models.ref_by_id(c, p, ref.id)
+            if models.requirements(r, p, c)["engine_ok"] is False:
+                rep.step(_("El motor es demasiado antiguo para {label}: se actualiza primero.", label=r.label))
+                engine.install_engine(p, c, rep, gui=True)
+                p, c = _paths_cfg()
+                if server.status(p, c)["running"]:
+                    _restart(rep)
+            models.check_engine(r, p, c, rep)
+            models.ensure_model(r, p, rep)
+        return _start_job(_('Preparar {label}', label=ref.label), prep)
+
+    if sub == "/model/setting":
+        models.ref_by_id(cfg, paths, body.get("id") or "")
+        models.save_model_setting(cfg, paths, body.get("id"), str(body.get("key") or ""), body.get("value"))
+        return {"ok": True}
 
     if sub == "/model/add":
         source = (body.get("source") or "").strip()
@@ -466,6 +516,20 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         sid = body.get("id") or ""
         delete = bool(body.get("delete_data"))
         return _start_job(_('Desinstalar {sid}', sid=sid), lambda rep: catalog.uninstall(*_paths_cfg(), sid, rep, delete_data=delete))
+    if sub == "/catalog/install_many":
+        ids = body.get("ids") if isinstance(body.get("ids"), list) else []
+        store.welcome_done(paths)
+        return _start_job(_("Instalar servidores MCP"), lambda rep: store.install_many(*_paths_cfg(), ids, rep))
+    if sub == "/welcome/dismiss":
+        store.welcome_done(paths)
+        return {"ok": True}
+    if sub == "/program/install":
+        sid, name = str(body.get("server") or ""), str(body.get("name") or "")
+        return _start_job(_("Instalar {name}", name=name), lambda rep: store.install_program(*_paths_cfg(), sid, name, rep))
+    if sub == "/program/recheck":
+        store._check_cache.clear()
+        return {"ok": True, "programs": store.programs(paths, cfg)}
+
     if sub == "/update":
         return _start_job(_("Actualizar KASAII"), lambda rep: updates.apply(*_paths_cfg(), rep))
 
@@ -491,6 +555,31 @@ def session_boot(shutdown_cb: Callable[[], None]) -> None:
 def wake_events():
     """Para /api/chat: avisos mientras el motor se despierta."""
     return session.wake_events()
+
+
+def store_asset(query: dict) -> tuple[bytes, str]:
+    """Imagen de la tienda (icono o captura de un servidor), con caché. La sirve app.py tal cual."""
+    paths, cfg = _paths_cfg()
+    return store.asset(paths, cfg, (query.get("id") or [""])[0], (query.get("path") or [""])[0])
+
+
+# --------------------------------------------------------------------------- agente revisor (lo llama app.py)
+
+def debate_plan(rid: str) -> dict:
+    paths, cfg = _paths_cfg()
+    return debate.plan(paths, cfg, rid)
+
+
+def debate_engine(model_id: str, mode: str):
+    return debate.ensure(Paths(), model_id, mode)
+
+
+def debate_finish() -> None:
+    debate.finish(Paths())
+
+
+def debate_verdict(text: str) -> str:
+    return debate.verdict(text)
 
 
 def chat_active():

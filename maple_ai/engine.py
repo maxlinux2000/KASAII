@@ -8,6 +8,7 @@ import shutil
 import stat
 import tarfile
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -48,8 +49,12 @@ def find_binary(paths: Paths, cfg: dict, name: str = "llama-server") -> Optional
 def env_for_mcp(paths: Paths, cfg: dict) -> dict:
     """KASAII_LLAMA_SERVER: ruta absoluta del llama-server del motor de KASAII, para los servidores MCP que lo
     necesiten (embeddings, reranking…). Cambia al actualizar el motor: los servidores deben leerla en cada arranque."""
+    import sys
+    env = {"KASAII_PYTHON": sys.executable}   # Python con el que los servidores crean su .venv
     srv = find_binary(paths, cfg)
-    return {"KASAII_LLAMA_SERVER": str(srv)} if srv else {}
+    if srv:
+        env["KASAII_LLAMA_SERVER"] = str(srv)
+    return env
 
 
 def _read_current(paths: Paths) -> dict:
@@ -59,11 +64,76 @@ def _read_current(paths: Paths) -> dict:
         return {}
 
 
+# ----------------------------------------------------------------------------- número de compilación
+
+@lru_cache(maxsize=8)
+def _build_from_binary(binary: str, mtime: float) -> Optional[int]:
+    """«version: 13335 (372ff2a6)» de llama-server --version. Una compilación desde un clon superficial
+    (git --depth 1) dice «version: 1»: en ese caso no sirve y se usa build.txt."""
+    rc, out = capture([binary, "--version"], timeout=60)
+    m = re.search(r"version:\s*(\d+)", out or "")
+    n = int(m.group(1)) if m else 0
+    return n if n >= 100 else None
+
+
+def _build_file(paths: Paths) -> Path:
+    return paths.engine / "build.txt"
+
+
+def build_number(paths: Paths, cfg: dict) -> Optional[int]:
+    """Número de compilación de llama.cpp (el de las etiquetas bNNNN) o None si no se sabe.
+    Sirve para «min_engine» de los modelos: Q2_0 necesita b11556 o posterior."""
+    srv = find_binary(paths, cfg, "llama-server")
+    if not srv:
+        return None
+    cur = _read_current(paths)
+    if cur.get("bin_dir") and Path(cur["bin_dir"]) == srv.parent:
+        m = re.fullmatch(r"b(\d+)", str(cur.get("tag") or ""))
+        if m:
+            return int(m.group(1))
+    try:
+        n = _build_from_binary(str(srv), srv.stat().st_mtime)
+    except OSError:
+        n = None
+    if n:
+        return n
+    if paths.src in srv.parents:
+        try:
+            return int(_build_file(paths).read_text().strip())
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _source_build(src: Path, ref: str, commit: str) -> Optional[int]:
+    """Número bNNNN de un commit de llama.cpp oficial, con las etiquetas del repositorio."""
+    m = re.fullmatch(r"b(\d+)", ref or "")
+    if m:
+        return int(m.group(1))
+    rc, out = capture(["git", "-C", src, "ls-remote", "--tags", "origin", "refs/tags/b*"], timeout=120)
+    if rc != 0:
+        return None
+    tags = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            mm = re.fullmatch(r"refs/tags/b(\d+)(\^\{\})?", parts[1])
+            if mm:
+                if parts[0] == commit:
+                    return int(mm.group(1))
+                tags.append(int(mm.group(1)))
+    # HEAD de la rama principal: es igual o más nuevo que todas las etiquetas que ya existían
+    if ref in ("HEAD", "master", "main") and tags:
+        return max(tags)
+    return None
+
+
 def engine_info(paths: Paths, cfg: dict) -> dict:
     srv = find_binary(paths, cfg, "llama-server")
     info: dict = {"installed": srv is not None, "server": srv, "cli": find_binary(paths, cfg, "llama-cli")}
     if not srv:
         return info
+    info["build"] = build_number(paths, cfg)
     cur = _read_current(paths)
     if cur.get("bin_dir") and Path(cur["bin_dir"]) == srv.parent:
         info.update(method="prebuilt", version=cur.get("tag", "?"))
@@ -273,6 +343,13 @@ def install_source(paths: Paths, cfg: dict, rep: Reporter, gui: bool = False) ->
 
     paths.engine_commit.write_text(commit + "\n", encoding="utf-8")
     (paths.engine / "current.json").unlink(missing_ok=True)  # que gane la compilación
+    build = _source_build(src, ref, commit) if repo == UPSTREAM else None
+    paths.engine.mkdir(parents=True, exist_ok=True)
+    if build:
+        _build_file(paths).write_text(f"{build}\n", encoding="utf-8")
+        rep.log(_('Versión de llama.cpp: b{n}', n=build))
+    else:
+        _build_file(paths).unlink(missing_ok=True)
     srv = find_binary(paths, {"engine": {}}, "llama-server")
     if not srv:
         raise MapleError(_("La compilación terminó pero no aparece llama-server."))

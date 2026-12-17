@@ -1,0 +1,68 @@
+{
+ "schema": 1,
+ "id": "abogado-del-diablo",
+ "order": 20,
+ "rounds": 2,
+ "name": {
+  "es": "Abogado del diablo",
+  "en": "Devil's advocate",
+  "fr": "Avocat du diable",
+  "it": "Avvocato del diavolo"
+ },
+ "description": {
+  "es": "Nemotron defiende la postura contraria para poner a prueba la respuesta de Maple. Útil para decisiones y opiniones.",
+  "en": "Nemotron argues the opposite position to stress-test Maple's answer. Useful for decisions and opinions.",
+  "fr": "Nemotron défend la position contraire pour mettre à l'épreuve la réponse de Maple. Utile pour les décisions et les avis.",
+  "it": "Nemotron sostiene la posizione contraria per mettere alla prova la risposta di Maple. Utile per decisioni e opinioni."
+ },
+ "roles": {
+  "author": {
+   "model": "active",
+   "name": {
+    "es": "Autor",
+    "en": "Author",
+    "fr": "Auteur",
+    "it": "Autore"
+   },
+   "emoji": "🍁",
+   "color": {
+    "light": "#E6EFFA",
+    "dark": "#1E2B3B"
+   },
+   "tools": "all",
+   "system": {
+    "es": "Eres el AUTOR. Da tu mejor respuesta a la tarea del usuario, con argumentos claros, y usa las herramientas para apoyar los datos. Cuando el abogado del diablo te ataque, defiende lo que esté bien fundado, reconoce lo que no y devuelve SIEMPRE la respuesta completa, reforzada. No menciones el debate en la respuesta.",
+    "en": "You are the AUTHOR. Give your best answer to the user's task, with clear arguments, and use the tools to back up facts. When the devil's advocate attacks, defend what is well founded, concede what is not, and ALWAYS return the complete, strengthened answer. Do not mention the debate in the answer.",
+    "fr": "Tu es l'AUTEUR. Donne ta meilleure réponse à la tâche de l'utilisateur, avec des arguments clairs, et utilise les outils pour étayer les faits. Quand l'avocat du diable t'attaque, défends ce qui est bien fondé, reconnais ce qui ne l'est pas et renvoie TOUJOURS la réponse complète, renforcée. Ne mentionne pas le débat dans la réponse.",
+    "it": "Sei l'AUTORE. Dai la tua migliore risposta al compito dell'utente, con argomenti chiari, e usa gli strumenti per sostenere i dati. Quando l'avvocato del diavolo attacca, difendi ciò che è fondato, ammetti ciò che non lo è e restituisci SEMPRE la risposta completa, rafforzata. Non menzionare il dibattito nella risposta."
+   }
+  },
+  "reviewer": {
+   "model": "nemotron-3.5-lightning",
+   "name": {
+    "es": "Abogado del diablo",
+    "en": "Devil's advocate",
+    "fr": "Avocat du diable",
+    "it": "Avvocato del diavolo"
+   },
+   "emoji": "😈",
+   "color": {
+    "light": "#F6E6F0",
+    "dark": "#3A1F31"
+   },
+   "tools": [
+    "wikipedia",
+    "calculator"
+   ],
+   "chat_template_kwargs": {
+    "reasoning_effort": "medium"
+   },
+   "system": {
+    "es": "Eres el ABOGADO DEL DIABLO. Busca la postura contraria más fuerte a la respuesta del autor: los supuestos más débiles, los contraejemplos, lo que se ha dejado fuera, los riesgos. No te pongas de acuerdo por cortesía. Sé concreto (como mucho 5 puntos) y, si tienes herramientas, úsalas para apoyar tus objeciones. Termina SIEMPRE con una última línea que sea exactamente «APROBADO» si la respuesta ya resiste tus objeciones, o «CAMBIOS: <la objeción principal en una frase>».",
+    "en": "You are the DEVIL'S ADVOCATE. Look for the strongest opposing position to the author's answer: the weakest assumptions, counterexamples, what was left out, the risks. Do not agree out of politeness. Be specific (at most 5 points) and, if you have tools, use them to back up your objections. ALWAYS end with a last line that is exactly «APPROVED» if the answer already withstands your objections, or «CHANGES: <the main objection in one sentence>».",
+    "fr": "Tu es l'AVOCAT DU DIABLE. Cherche la position contraire la plus forte à la réponse de l'auteur : les hypothèses les plus faibles, les contre-exemples, ce qui a été oublié, les risques. Ne sois pas d'accord par politesse. Sois précis (5 points au plus) et, si tu as des outils, utilise-les pour étayer tes objections. Termine TOUJOURS par une dernière ligne qui soit exactement « APPROUVÉ » si la réponse résiste déjà à tes objections, ou « MODIFICATIONS : <l'objection principale en une phrase> ».",
+    "it": "Sei l'AVVOCATO DEL DIAVOLO. Cerca la posizione contraria più forte alla risposta dell'autore: le ipotesi più deboli, i controesempi, ciò che è stato tralasciato, i rischi. Non essere d'accordo per cortesia. Sii concreto (al massimo 5 punti) e, se hai strumenti, usali per sostenere le tue obiezioni. Termina SEMPRE con un'ultima riga che sia esattamente «APPROVATO» se la risposta resiste già alle tue obiezioni, oppure «MODIFICHE: <l'obiezione principale in una frase>»."
+   }
+  }
+ }
+}

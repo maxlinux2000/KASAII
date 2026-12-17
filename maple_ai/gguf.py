@@ -1,7 +1,8 @@
 """Lector mínimo de cabeceras GGUF: arquitectura, metadatos y tipos de tensores.
 
 Sirve para comprobar que un modelo descargado es realmente ternario
-(TQ1_0 / TQ2_0, los tipos ternarios que entiende llama.cpp oficial).
+(TQ1_0 / TQ2_0 / Q2_0, los tipos ternarios que entiende llama.cpp oficial).
+Q2_0 (tipo 42) llegó a llama.cpp oficial en 2026: lo usan Nemotron y Bonsai ternarios.
 """
 from __future__ import annotations
 
@@ -15,9 +16,11 @@ GGML_TYPES = {
     10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K",
     16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S",
     22: "IQ2_S", 23: "IQ4_XS", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64",
-    29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0", 39: "MXFP4",
+    29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0", 39: "MXFP4", 40: "NVFP4", 41: "Q1_0", 42: "Q2_0",
+    43: "F8_E4M3",
 }
-TERNARY_TYPES = {34, 35}
+TERNARY_TYPES = {34, 35, 42}
+TERNARY_NAMES = ("TQ1_0", "TQ2_0", "Q2_0")
 
 _FIXED = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?",
           10: "<Q", 11: "<q", 12: "<d"}
@@ -50,7 +53,7 @@ class GGUFInfo:
 
     @property
     def ternary_params(self) -> int:
-        return sum(v[1] for k, v in self.types.items() if k in ("TQ1_0", "TQ2_0"))
+        return sum(v[1] for k, v in self.types.items() if k in TERNARY_NAMES)
 
     @property
     def is_ternary(self) -> bool:
@@ -67,9 +70,12 @@ class GGUFInfo:
         parts = sorted(self.types.items(), key=lambda kv: -kv[1][1])
         lines.append("Tipos: " + ", ".join(f"{k} {v[1] / max(1, self.total_params):.0%}" for k, v in parts))
         if self.is_ternary:
-            lines.append(f"✅ Ternario: {self.ternary_fraction:.0%} de los pesos en TQ1_0/TQ2_0")
+            kinds = "/".join(k for k in TERNARY_NAMES if k in self.types)
+            lines.append(f"✅ Ternario: {self.ternary_fraction:.0%} de los pesos en {kinds}")
+            if "Q2_0" in self.types:
+                lines.append("ℹ️  Q2_0 necesita llama.cpp b11556 o posterior (las versiones anteriores dan respuestas sin sentido).")
         else:
-            lines.append("⚠️  No contiene tensores ternarios TQ1_0/TQ2_0")
+            lines.append("⚠️  No contiene tensores ternarios TQ1_0/TQ2_0/Q2_0")
         if self.unknown_types:
             lines.append(f"⚠️  Tipos desconocidos para llama.cpp oficial: {sorted(self.unknown_types)} "
                          "(p. ej. I2_S de BitNet.cpp); probablemente necesite otro motor.")

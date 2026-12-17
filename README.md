@@ -274,7 +274,7 @@ KASAII. El mapa es la excepción: tiene su propio panel junto al chat.
 
 Protocolo opcional con la página incrustada: KASAII la abre con `?embed=kasaii&theme=dark|light` y le envía
 `{type:'kasaii:theme'}` al cambiar de tema. La página puede enviar `{type:'kasaii:add-to-chat', cite, text}` para
-añadir un fragmento como contexto del chat. Los detalles están en el «Contrato para servidores MCP».
+añadir un fragmento como contexto del chat. Los detalles están en el [Contrato para servidores MCP](docs/contrato-mcp.md).
 
 ### Catálogo de servidores MCP
 
@@ -295,6 +295,26 @@ en todos los KASAII instalados (lo comprueban cada 6 horas, o al pulsar «↻ Co
 Un servidor copiado a mano en `IA_DIR/MCP/` mientras KASAII está abierto también se detecta y se arranca solo
 (en cuanto su carpeta deja de cambiar, unos 30 s). Terminal: `kasaii catalog list|refresh|install|uninstall <id>`.
 El formato de las entradas está en `docs/catalogo.md`.
+
+### Contrato para servidores MCP
+
+[docs/contrato-mcp.md](docs/contrato-mcp.md) es la guía para quien escribe un servidor MCP para KASAII: lo que
+tiene que cumplir para que KASAII pueda instalarlo desde la tienda, arrancarlo, vigilarlo y pararlo sin que el
+usuario vea una terminal. Cubre la carpeta y `mcp.json`, los lanzadores e instaladores de Linux, macOS y Windows,
+los cuatro idiomas, la ficha `kasaii.json` de la tienda, la configuración inicial, los programas que necesitan
+permisos de administrador, los README en cuatro idiomas y la licencia GPL-3.0. Termina con una lista para
+comprobar un servidor antes de publicarlo.
+
+### Tienda y agente revisor
+
+- **🧩 Tienda** (botón en la barra superior): servidores MCP con su ficha (capturas, herramientas, requisitos, permisos),
+  cola de instalación y los modelos del catálogo. La primera vez que KASAII funciona, un cartel propone las
+  herramientas recomendadas. Si un servidor necesita un programa del sistema, KASAII lo avisa y lo instala solo al
+  pulsar «🔑 Instalar» (pide la contraseña con la ventana del sistema). Detalles: [docs/catalogo.md](docs/catalogo.md).
+- **🥊 Agente revisor** (debajo del cuadro de mensaje): Maple responde con sus herramientas y un segundo modelo de otra
+  familia (Nemotron 3.5 Lightning, ternario MoE) busca errores, por turnos y en burbujas opuestas, hasta que aprueba.
+  El modelo del revisor se descarga la primera vez que se usa; con poca RAM los dos modelos se turnan en memoria.
+  Detalles: [docs/agente-revisor.md](docs/agente-revisor.md).
 
 ### Versiones nuevas de KASAII
 

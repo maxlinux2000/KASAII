@@ -275,7 +275,7 @@ KASAII. The map is the exception: it has its own panel next to the chat.
 
 Optional protocol with the embedded page: KASAII opens it with `?embed=kasaii&theme=dark|light` and sends it
 `{type:'kasaii:theme'}` when the theme changes. The page can send `{type:'kasaii:add-to-chat', cite, text}` to
-add a snippet as chat context. The details are in the "MCP server contract".
+add a snippet as chat context. The details are in the [MCP server contract](docs/contrato-mcp.md) (Spanish).
 
 ### MCP server catalog
 
@@ -296,6 +296,25 @@ in every installed KASAII (they check every 6 hours, or when you click «↻ Com
 A server copied by hand into `IA_DIR/MCP/` while KASAII is open is also detected and started automatically
 (as soon as its folder stops changing, about 30 s). Terminal: `kasaii catalog list|refresh|install|uninstall <id>`.
 The entry format is described in `docs/catalogo.md` (Spanish).
+
+### Contract for MCP servers
+
+[docs/contrato-mcp.md](docs/contrato-mcp.md) (Spanish) is the guide for anyone writing an MCP server for KASAII:
+what it must do so that KASAII can install it from the store, start it, watch it and stop it without the user ever
+seeing a terminal. It covers the folder and `mcp.json`, the launchers and installers for Linux, macOS and Windows,
+the four languages, the `kasaii.json` store entry, the initial setup, programs that need administrator rights, the
+READMEs in four languages and the GPL-3.0 license. It ends with a checklist to test a server before publishing it.
+
+### Store and reviewer agent
+
+- **🧩 Store** (button in the top bar): MCP servers with their details (screenshots, tools, requirements,
+  permissions), an install queue and the catalog models. The first time KASAII works, a card offers the recommended
+  tools. If a server needs a system program, KASAII says so and installs it only when you press «🔑 Install» (the
+  system window asks for the password). Details: [docs/catalogo.md](docs/catalogo.md) (Spanish).
+- **🥊 Reviewer agent** (below the message box): Maple answers with its tools and a second model from another family
+  (Nemotron 3.5 Lightning, ternary MoE) looks for mistakes, in turns and in opposite bubbles, until it approves. The
+  reviewer model is downloaded the first time it is used; with little RAM the two models take turns in memory.
+  Details: [docs/agente-revisor.md](docs/agente-revisor.md) (Spanish).
 
 ### New KASAII versions
 

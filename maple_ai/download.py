@@ -74,6 +74,24 @@ def fetch_json(url: str, timeout: float = 30):
         raise MapleError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
 
 
+def fetch_bytes(url: str, timeout: float = 30, max_bytes: int = 5 << 20) -> tuple[bytes, str]:
+    """Descarga pequeña en memoria (ficha o imagen de la tienda). Devuelve (contenido, content-type)."""
+    req = urllib.request.Request(url, headers=_headers(url))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
+            data = r.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise MapleError(_("Demasiado grande: {url}", url=url))
+            return data, r.headers.get("Content-Type") or ""
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 404) and _uses_gh_token(url):
+            _drop_gh_token()
+            return fetch_bytes(url, timeout, max_bytes)
+        raise MapleError(_('HTTP {code} al consultar {url}', code=e.code, url=url))
+    except urllib.error.URLError as e:
+        raise MapleError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
+
+
 def _is_ssl_problem(e: BaseException) -> bool:
     reason = getattr(e, "reason", e)
     return isinstance(reason, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in str(e)

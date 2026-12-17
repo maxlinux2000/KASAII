@@ -19,6 +19,7 @@ jobs:
         run: |
           python3 -m py_compile maple_ai/*.py webui/app.py
           python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','maple_ai/catalog.json','maple_ai/default_config.json')]"
+          python3 tools/i18n_check.py      # falla si falta alguna traducción
       - name: Paquete
         run: |
           mkdir -p dist/kasaii

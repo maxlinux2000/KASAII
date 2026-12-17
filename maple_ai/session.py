@@ -125,28 +125,62 @@ class _LogRep(Reporter):
 
 
 def boot_job(rep: Reporter) -> None:
-    """Lo que hace KASAII al abrirse (se ejecuta como tarea visible en la topbar)."""
+    """Lo que hace KASAII al abrirse (tarea visible en la topbar, con barra de progreso real:
+    un paso por el motor —hasta que el modelo está cargado— y otro por cada servidor MCP)."""
     paths = Paths()
     cfg = load_config(paths)
     sc = cfg_session(cfg)
+    s = settings(cfg)
+    servers = [m for m in mcpctl.discover(paths) if m.enabled and m.launcher] if sc["start_mcp"] else []
+    engine_step = False
     if sc["start_engine"]:
-        s = settings(cfg)
         st = server.status(paths, cfg)
         ref = models.active_ref(cfg, paths, s)
         if st["running"]:
             rep.log(_("Motor: ya está en marcha."))
+            engine_step = st["health"] != "ok"      # aún cargando: se espera como un paso más
         elif not engine.engine_info(paths, cfg)["installed"]:
             rep.log(_("Motor: no instalado (usa «Instalar Maple»)."))
         elif not ref.present:
             rep.log(_('Motor: falta descargar {label}.', label=ref.label))
         else:
+            rep.steps(0, 1 + len(servers), _("Motor: arrancando"))
             server.start(paths, cfg, rep, wait=1.0)
             touch_engine()
-    _state["known_mcp"] = {s.key for s in mcpctl.discover(paths)}
-    if sc["start_mcp"]:
-        errs = mcpctl.start_all(paths, rep)
-        if errs:
-            rep.warn(_('No arrancaron: {join} (mira su registro en la sección Servidores MCP).', join=', '.join(errs)))
+            engine_step = True
+    total = len(servers) + (1 if engine_step else 0)
+    done = 0
+    _state["known_mcp"] = {m.key for m in mcpctl.discover(paths)}
+    errs = []
+    for i, m in enumerate(servers):
+        rep.steps(done, total, _("Servidor MCP {i} de {n}: {name}", i=i + 1,
+                                 n=len(servers), name=m.display_name))
+        if not mcpctl.is_up(m):
+            try:
+                mcpctl.start(paths, m.key, rep)
+            except MapleError as e:
+                rep.warn(str(e).splitlines()[0])
+                errs.append(m.key)
+        done += 1
+    if errs:
+        rep.warn(_('No arrancaron: {join} (mira su registro en la sección Servidores MCP).', join=', '.join(errs)))
+    if engine_step:
+        # esperar a que el modelo termine de cargarse (como mucho 2 min: la tarea no debe bloquear otras)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 120:
+            h = server.health(s, timeout=1.0)
+            if h == "ok":
+                break
+            if h is None and not server.read_pid(paths):
+                rep.warn(_("El motor se ha parado mientras cargaba el modelo. Mira su registro."))
+                break
+            rep.steps(done, total, _("Motor: cargando el modelo en memoria… {s} s", s=f"{time.monotonic() - t0:.0f}"))
+            time.sleep(1.0)
+        else:
+            rep.log(_("El motor sigue cargando el modelo; estará listo en un momento."))
+        done += 1
+    if total:
+        rep.steps(total, total, _("Listo"))
     _event(_("KASAII abierto"))
 
 
@@ -254,6 +288,7 @@ def shutdown_all(rep: Optional[Reporter] = None) -> None:
     try:
         mcpctl.stop_all(paths, rep)
         server.stop(paths, cfg, rep)
+        server.stop(paths, cfg, rep, pidfile=paths.run / "aux.pid")   # segundo motor de los debates
     finally:
         rep.log(_("KASAII apagado."))
         if _shutdown_cb:

@@ -21,7 +21,7 @@ Para añadir uno basta con una entrada nueva y un commit: los KASAII instalados 
       "system_deps": "LibreOffice",
       "install": {
         "posix":   ["bash", "install.sh", "--home", "{target}", "--no-service", "-y"],
-        "windows": ["powershell", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-Home", "{target}", "-NoService"]
+        "windows": ["powershell", "-ExecutionPolicy", "Bypass", "-File", "install.ps1", "-Target", "{target}", "-NoService"]
       }
     }
   ]
@@ -40,6 +40,8 @@ Para añadir uno basta con una entrada nueva y un commit: los KASAII instalados 
 | `zip` | | otra dirección del código si no está en GitHub |
 | `min_kasaii` | | versión mínima de KASAII; si no se cumple, el botón sale desactivado |
 | `size`, `system_deps`, `homepage` | | información para el usuario |
+| `tier` | | grupo en la tienda y en el cartel de bienvenida: `recommended` (marcado por defecto), `optional`, `extra`. Sin `tier`, un servidor que necesita programas del sistema no incluidos va a `extra` |
+| `category` | | categoría si el `kasaii.json` del servidor no la da (`utilities`, `knowledge`…) |
 
 Marcadores en `install`/`uninstall`: `{python}` (el Python de KASAII), `{target}` (carpeta de destino),
 `{ia_dir}`, `{src}` (código descargado), `{folder}`. La orden se ejecuta dentro del código descargado, con
@@ -61,3 +63,63 @@ Marcadores en `install`/`uninstall`: `{python}` (el Python de KASAII), `{target}
 
 Probar una entrada sin publicarla: sirve la carpeta con `python3 -m http.server 8000` y ejecuta
 `KASAII_CATALOG_URL=http://127.0.0.1:8000/catalog.json kasaii catalog refresh`.
+
+## La tienda (🧩 Tienda)
+
+La tienda pinta cada servidor con su **ficha** `kasaii.json` (formato en el contrato de servidores MCP): nombre,
+resumen, descripción larga, icono, capturas, categoría, herramientas con ejemplos, requisitos, programas externos
+y permisos. KASAII la descarga de `raw.githubusercontent.com/<usuario>/<repo>/<ref>/kasaii.json` (la versión fijada
+en el catálogo) y la guarda en `IA_DIR/run/store/`; las imágenes pasan por KASAII
+(`/api/admin/store/asset`) y también se guardan, así la tienda funciona sin conexión con lo que ya se vio.
+Al instalar, KASAII deja una copia de la ficha en `IA_DIR/MCP/<carpeta>/.kasaii-manifest.json`.
+
+- **Cola de instalación**: se pueden marcar varios servidores; se instalan uno detrás de otro y un fallo no para los
+  siguientes.
+- **Cartel de bienvenida**: la primera vez que KASAII funciona (motor + modelo) y no hay ningún servidor MCP, ofrece
+  los del catálogo agrupados por `tier`, con los recomendados marcados. Sale una sola vez (`IA_DIR/run/welcome.json`).
+
+### Programas externos que necesitan administrador
+
+Para cada servidor instalado KASAII lee `requirements.programs` de su ficha. Un programa con `"bundled": false` se
+comprueba con su `check` (o, si su nombre es una palabra simple, buscándolo en el `PATH`). Si falta, el panel
+«🧠 Modelos y motor» muestra un aviso **🔑 Programas que faltan**:
+
+- **Linux** con `apt`/`dnf`/`pacman` y nombres de paquete en la ficha (`"apt": ["tesseract-ocr"]`): botón
+  «🔑 Instalar». KASAII construye la orden él mismo (solo nombres de paquete válidos, nunca texto del servidor) y la
+  lanza con `pkexec` (ventana del sistema que pide la contraseña). Sin agente gráfico, abre una terminal con
+  `whiptail` + `sudo`.
+- **macOS / Windows** con `"download": {"macos": "https://…", "windows": "https://…"}`: botón con el enlace oficial.
+- Sin esos datos: se indica el nombre del programa para instalarlo a mano.
+
+Nada se instala con permisos de administrador durante la instalación de un servidor: solo al pulsar el botón.
+
+## Modelos en el catálogo (`models`)
+
+La sección `models` añade modelos que KASAII ofrece sin publicar un paquete nuevo. **No se descargan solos**: salen
+en la lista de modelos y en la tienda (🧠 Modelos) y se descargan cuando el usuario lo pide o cuando una receta del
+agente revisor los necesita por primera vez.
+
+```json
+"models": [{
+  "id": "nemotron-3.5-lightning", "icon": "🦅", "family": "nemotron", "experimental": true, "roles": ["reviewer"],
+  "name": {"es": "…"}, "summary": {"es": "…"}, "alias": "nemotron-3.5-lightning",
+  "url": "https://huggingface.co/…/resolve/main/fichero.gguf", "file": "fichero.gguf",
+  "size_bytes": 9472656320, "size": "9.5 GB", "sha256": "…",
+  "ram_gb": 12, "min_engine": 11556, "quant": "Q2_0 + Q8_0", "tools": "unknown",
+  "license": "OpenMDW-1.1", "attribution": "NVIDIA · Nota AI · boro64", "homepage": "https://…",
+  "settings": {"context_size": 32768, "temperature": 0.6, "top_p": 0.95,
+               "chat_template_kwargs": {"reasoning_effort": "medium"}, "reasoning_efforts": ["low", "medium"],
+               "extra_args": ["-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]}
+}]
+```
+
+| Clave | Qué es |
+|---|---|
+| `url`, `file`, `size_bytes`, `sha256` | descarga (solo `https`). Se comprueba el tamaño exacto y la suma sha256 al terminar |
+| `ram_gb` | memoria necesaria; si el equipo tiene menos, KASAII avisa antes de descargar |
+| `min_engine` | compilación mínima de llama.cpp (`bNNNN`). Si el motor es más antiguo, «Preparar» lo actualiza antes (Q2_0 necesita b11556: las versiones anteriores dan respuestas sin sentido) |
+| `settings` | ajustes propios del modelo al arrancar el motor (contexto, muestreo, `chat_template_kwargs`). El usuario puede cambiar el razonamiento en la lista de modelos (`model_settings` en `maple_config.json`) |
+| `extra_args` | opciones de `llama-server`, **solo** de una lista permitida (`-fa`, `--cache-type-k/v`, `-ub`, `-b`, `--swa-full`, `--no-context-shift`) con valores validados: el catálogo viene de internet |
+| `experimental`, `roles`, `license`, `attribution` | información para el usuario |
+
+Un catálogo remoto sin sección `models` (anterior a KASAII 2.7) no oculta los modelos que trae KASAII incluidos.

@@ -1,9 +1,16 @@
-"""Catálogo de modelos: Maple (por defecto) y modelos ternarios añadidos por URL o fichero."""
+"""Catálogo de modelos: Maple (por defecto), modelos del catálogo de KASAII (catalog.json → «models»)
+y modelos ternarios añadidos por URL o fichero.
+
+Los modelos del catálogo NO se descargan solos: aparecen en la lista y se descargan cuando el usuario
+lo pide o cuando una receta de debate los necesita por primera vez."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -33,8 +40,8 @@ def display_notes(notes: str) -> str:
         return _("{arch}, {p} B parámetros, {t}% ternario", arch=m["arch"], p=m["p"], t=m["t"])
     return _(notes) if notes else ""
 from . import download, gguf
-from .config import Paths, Settings, save_config
-from .util import MapleError, Reporter
+from .config import Paths, Settings, _env, save_config
+from .util import MapleError, Reporter, human_size, ram_total_bytes
 
 MAPLE_ID = "maple"
 
@@ -50,6 +57,7 @@ class ModelRef:
     min_bytes: int = 0
     notes: str = ""
     size_hint: str = ""
+    meta: dict = field(default_factory=dict)   # solo modelos del catálogo: ficha completa
 
     @property
     def present(self) -> bool:
@@ -59,7 +67,11 @@ class ModelRef:
 def is_valid(ref: ModelRef) -> bool:
     p = ref.path
     try:
-        return p.is_file() and p.stat().st_size >= max(1, ref.min_bytes) and gguf.is_gguf(p)
+        size = p.stat().st_size if p.is_file() else -1
+        exact = int(ref.meta.get("size_bytes") or 0)
+        if exact and size != exact:
+            return False
+        return size >= max(1, ref.min_bytes) and gguf.is_gguf(p)
     except OSError:
         return False
 
@@ -89,9 +101,38 @@ def custom_ref(cfg: dict, paths: Paths, model_id: str) -> ModelRef:
                     size_hint=c.get("size", ""))
 
 
+_SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_SAFE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,200}\.gguf$")
+
+
+def catalog_entries(paths: Paths, cfg: dict) -> list[dict]:
+    """Modelos válidos de la sección «models» del catálogo (remoto, copia local o incluido)."""
+    from . import catalog
+    out = []
+    for e in catalog.load(paths, cfg).get("models") or []:
+        if not isinstance(e, dict) or not _SAFE_ID.match(str(e.get("id") or "")):
+            continue
+        if e["id"] == MAPLE_ID or e["id"].startswith(MAPLE_ID + ":") or e["id"] in cfg.get("custom_models", {}):
+            continue
+        if not _SAFE_FILE.match(str(e.get("file") or "")) or not str(e.get("url") or "").startswith("https://"):
+            continue
+        out.append(e)
+    return out
+
+
+def catalog_ref(paths: Paths, e: dict) -> ModelRef:
+    from . import i18n
+    size = int(e.get("size_bytes") or 0)
+    return ModelRef(id=e["id"], kind="catalog", label=i18n.localized(e.get("name")) or e["id"],
+                    alias=str(e.get("alias") or e["id"]), path=paths.models / e["id"] / e["file"], url=e["url"],
+                    min_bytes=size, notes=i18n.localized(e.get("summary") or e.get("description")),
+                    size_hint=e.get("size") or (human_size(size) if size else ""), meta=e)
+
+
 def list_models(cfg: dict, paths: Paths) -> list[ModelRef]:
     out = [maple_ref(cfg, paths, v) for v in cfg["models"][MAPLE_ID].get("variants", {})]
     out += [custom_ref(cfg, paths, k) for k in cfg.get("custom_models", {})]
+    out += [catalog_ref(paths, e) for e in catalog_entries(paths, cfg)]
     return out
 
 
@@ -100,13 +141,120 @@ def ref_by_id(cfg: dict, paths: Paths, model_id: str) -> ModelRef:
         return maple_ref(cfg, paths)
     if model_id.startswith(MAPLE_ID + ":"):
         return maple_ref(cfg, paths, model_id.split(":", 1)[1])
-    return custom_ref(cfg, paths, model_id)
+    if model_id in cfg.get("custom_models", {}):
+        return custom_ref(cfg, paths, model_id)
+    for e in catalog_entries(paths, cfg):
+        if e["id"] == model_id:
+            return catalog_ref(paths, e)
+    raise MapleError(_("No hay ningún modelo llamado '{model_id}'.", model_id=model_id))
 
 
 def active_ref(cfg: dict, paths: Paths, s: Settings) -> ModelRef:
     if s.model_id in (MAPLE_ID, "") or s.model_id.startswith(MAPLE_ID + ":"):
         return maple_ref(cfg, paths, s.model_id.split(":", 1)[1] if ":" in s.model_id else s.variant)
-    return custom_ref(cfg, paths, s.model_id)
+    try:
+        return ref_by_id(cfg, paths, s.model_id)
+    except MapleError:
+        return maple_ref(cfg, paths, s.variant)   # el modelo activo desapareció del catálogo: se vuelve a Maple
+
+
+# ----------------------------------------------------------------------------- requisitos y ajustes por modelo
+
+def requirements(ref: ModelRef, paths: Paths, cfg: dict) -> dict:
+    """¿Puede este equipo usar el modelo? Versión del motor (min_engine) y memoria RAM."""
+    from . import engine
+    need_eng = int(ref.meta.get("min_engine") or 0) or None
+    build = engine.build_number(paths, cfg) if need_eng else None
+    total = ram_total_bytes()
+    need_ram = float(ref.meta.get("ram_gb") or 0) or None
+    return {"min_engine": need_eng, "engine_build": build,
+            "engine_ok": None if not need_eng else (None if build is None else build >= need_eng),
+            "ram_gb": need_ram, "ram_total_gb": round(total / 2**30, 1) if total else None,
+            "ram_ok": None if not (need_ram and total) else total / 2**30 >= need_ram}
+
+
+def check_engine(ref: ModelRef, paths: Paths, cfg: dict, rep: Optional[Reporter] = None) -> None:
+    """Error si el motor es demasiado antiguo para el modelo; aviso si no se sabe su versión."""
+    r = requirements(ref, paths, cfg)
+    if r["engine_ok"] is False:
+        raise MapleError(_("{label} necesita el motor llama.cpp b{need} o posterior y tienes b{have}. "
+                           "Actualiza el motor («⬇ Instalar / actualizar motor») y vuelve a intentarlo.",
+                           label=ref.label, need=r["min_engine"], have=r["engine_build"]))
+    if r["engine_ok"] is None and r["min_engine"] and rep:
+        rep.warn(_("No sé qué versión tiene el motor; {label} necesita b{need} o posterior. "
+                   "Si responde sin sentido, actualiza el motor.", label=ref.label, need=r["min_engine"]))
+
+
+# llama-server: opciones que un modelo del catálogo puede pedir (el resto se ignora: el catálogo viene de internet)
+_EXTRA_FLAGS = {"-fa": r"on|off|auto", "--flash-attn": r"on|off|auto", "--cache-type-k": r"[a-z0-9_]{2,8}",
+                "--cache-type-v": r"[a-z0-9_]{2,8}", "-ub": r"\d{1,5}", "--ubatch-size": r"\d{1,5}",
+                "-b": r"\d{1,5}", "--batch-size": r"\d{1,5}", "--swa-full": None, "--no-context-shift": None}
+_SETTING_ENV = {"context_size": "CTX", "max_tokens": "MAXTOK", "temperature": "TEMP", "top_p": "TOP_P",
+                "top_k": "TOP_K", "min_p": "MIN_P"}
+
+
+def model_settings(cfg: dict, ref: ModelRef) -> dict:
+    """Ajustes propios del modelo: los del catálogo y, encima, los que haya cambiado el usuario."""
+    base = dict(ref.meta.get("settings") or {}) if ref.kind == "catalog" else {}
+    user = (cfg.get("model_settings") or {}).get(ref.id) or {}
+    out = {**base, **{k: v for k, v in user.items() if v is not None}}
+    if isinstance(base.get("chat_template_kwargs"), dict) or isinstance(user.get("chat_template_kwargs"), dict):
+        out["chat_template_kwargs"] = {**(base.get("chat_template_kwargs") or {}), **(user.get("chat_template_kwargs") or {})}
+    return out
+
+
+def safe_extra_args(args) -> list[str]:
+    out, it = [], iter(args if isinstance(args, list) else [])
+    for a in it:
+        a = str(a)
+        if a not in _EXTRA_FLAGS:
+            continue
+        rx = _EXTRA_FLAGS[a]
+        if rx is None:
+            out.append(a)
+            continue
+        v = str(next(it, ""))
+        if re.fullmatch(rx, v):
+            out += [a, v]
+    return out
+
+
+def apply_model_settings(s: Settings, cfg: dict, ref: ModelRef) -> Settings:
+    """Settings del motor para este modelo. Las variables de entorno (MAPLE_CTX…) siguen mandando."""
+    ms = model_settings(cfg, ref)
+    if not ms:
+        return s
+    conv = {"context_size": ("ctx", int), "max_tokens": ("maxtok", int), "temperature": ("temp", float),
+            "top_p": ("top_p", float), "top_k": ("top_k", int), "min_p": ("min_p", float)}
+    upd: dict = {}
+    for key, (attr, fn) in conv.items():
+        if key in ms and _env(_SETTING_ENV[key], fn) is None:
+            try:
+                upd[attr] = None if ms[key] is None else fn(ms[key])
+            except (TypeError, ValueError):
+                pass
+    ctk = ms.get("chat_template_kwargs")
+    if isinstance(ctk, dict) and all(re.fullmatch(r"[a-z_]{1,40}", str(k)) for k in ctk):
+        upd["chat_template_kwargs"] = {str(k): v for k, v in ctk.items() if isinstance(v, (str, int, float, bool))}
+    upd["extra_args"] = safe_extra_args(ms.get("extra_args"))
+    return dataclasses.replace(s, **upd)
+
+
+def save_model_setting(cfg: dict, paths: Paths, model_id: str, key: str, value) -> None:
+    if key not in ("context_size", "temperature", "reasoning_effort"):
+        raise MapleError(_("Ajuste no válido: {k}", k=key))
+    ms = cfg.setdefault("model_settings", {}).setdefault(model_id, {})
+    if key == "reasoning_effort":
+        ctk = ms.setdefault("chat_template_kwargs", {})
+        if value in (None, ""):
+            ctk.pop("reasoning_effort", None)
+        else:
+            ctk["reasoning_effort"] = str(value)
+    elif value in (None, ""):
+        ms.pop(key, None)
+    else:
+        ms[key] = int(value) if key == "context_size" else float(value)
+    save_config(paths, cfg)
 
 
 def active_id(cfg: dict) -> str:
@@ -118,6 +266,8 @@ def active_id(cfg: dict) -> str:
 
 def set_active(cfg: dict, paths: Paths, model_id: str) -> ModelRef:
     ref = ref_by_id(cfg, paths, model_id)
+    if ref.kind == "catalog":
+        check_engine(ref, paths, cfg)
     if ref.kind == "maple":
         cfg["active_model"] = MAPLE_ID
         cfg["models"][MAPLE_ID]["variant"] = ref.id.split(":", 1)[1]
@@ -146,13 +296,50 @@ def ensure_model(ref: ModelRef, paths: Paths, rep: Reporter) -> Path:
                 return ref.path
     if not ref.url:
         raise MapleError(_('No encuentro {path} y no tiene URL de descarga.', path=ref.path))
+    if ref.kind == "catalog":
+        from . import installer
+        need = int(ref.meta.get("size_bytes") or 0)
+        free = installer.disk_free_gib(paths.models if paths.models.exists() else paths.base)
+        if need and free * 2**30 < need * 1.05:
+            raise MapleError(_("No hay sitio: {label} necesita {need} y quedan {free} GiB libres.",
+                               label=ref.label, need=human_size(need), free=f"{free:.1f}"))
     rep.step(_('Descargando {name} (reanudable si se corta)', name=ref.path.name))
     rep.log(_('URL: {url}', url=ref.url))
-    download.download(ref.url, ref.path, rep, label=ref.path.name)
+    download.download(ref.url, ref.path, rep, label=ref.path.name,
+                      expected_size=int(ref.meta.get("size_bytes") or 0) or None)
     if not is_valid(ref):
         raise MapleError(_("El fichero descargado no es válido (tamaño o cabecera GGUF). Bórralo y reintenta."))
+    sha = str(ref.meta.get("sha256") or "").lower()
+    if sha:
+        rep.step(_("Comprobando la suma sha256 (puede tardar un minuto)"))
+        if file_sha256(ref.path, rep) != sha:
+            bad = ref.path.with_name(ref.path.name + ".corrupto")
+            ref.path.replace(bad)
+            bad.unlink(missing_ok=True)
+            raise MapleError(_("La suma sha256 de {name} no coincide con la del catálogo: se ha borrado. Vuelve a descargarlo.",
+                               name=ref.path.name))
+        rep.log(_("sha256 correcto."))
     rep.log(_('✅ Listo: {path}', path=ref.path))
     return ref.path
+
+
+def file_sha256(path: Path, rep: Optional[Reporter] = None) -> str:
+    h = hashlib.sha256()
+    total = path.stat().st_size
+    done = 0
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(8 << 20)
+            if not b:
+                break
+            h.update(b)
+            done += len(b)
+            if rep:
+                rep.progress(done, total, "sha256")
+                rep.check_cancel()
+    if rep:
+        rep.progress_done()
+    return h.hexdigest()
 
 
 def delete_file(ref: ModelRef, paths: Paths) -> None:
@@ -234,7 +421,7 @@ def add_custom(cfg: dict, paths: Paths, source: str, rep: Reporter, alias: Optio
         raise MapleError(_('El fichero no es un GGUF válido: {e}', e=e))
     rep.log(info.summary())
     if require_ternary and not info.is_ternary:
-        if not rep.confirm(_("'{fname}' no parece un modelo ternario (no tiene tensores TQ1_0/TQ2_0).\n¿Quieres registrarlo igualmente?", fname=fname), default=False):
+        if not rep.confirm(_("'{fname}' no parece un modelo ternario (no tiene tensores TQ1_0/TQ2_0/Q2_0).\n¿Quieres registrarlo igualmente?", fname=fname), default=False):
             if is_url and rep.confirm(_("¿Borrar el fichero descargado?"), default=True):
                 delete_file(ref, paths)
             raise MapleError(_("Modelo no añadido."))

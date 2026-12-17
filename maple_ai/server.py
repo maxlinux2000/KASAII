@@ -1,6 +1,8 @@
 """Arranque/parada de llama-server y estado del servicio."""
 from __future__ import annotations
 
+import dataclasses
+import json
 import os
 import socket
 import subprocess
@@ -60,15 +62,15 @@ def _device_args(binary: Path, s: Settings, ref: models.ModelRef) -> list[str]:
     return a
 
 
-def resolve(paths: Paths, cfg: dict) -> tuple[Path, models.ModelRef, Settings]:
+def resolve(paths: Paths, cfg: dict, ref: Optional[models.ModelRef] = None) -> tuple[Path, models.ModelRef, Settings]:
     s = settings(cfg)
     binary = engine.find_binary(paths, cfg, "llama-server")
     if not binary:
         raise MapleError(_("No encuentro llama-server: instala el motor primero."))
-    ref = models.active_ref(cfg, paths, s)
+    ref = ref or models.active_ref(cfg, paths, s)
     if not ref.path.is_file():
         raise MapleError(_('No encuentro el modelo {path}: descárgalo primero.', path=ref.path))
-    return binary, ref, s
+    return binary, ref, models.apply_model_settings(s, cfg, ref)
 
 
 def build_args(binary: Path, ref: models.ModelRef, s: Settings, extra: Optional[list[str]] = None) -> list[str]:
@@ -84,6 +86,9 @@ def build_args(binary: Path, ref: models.ModelRef, s: Settings, extra: Optional[
         a.append("--metrics")   # la sesión de KASAII mide la actividad para dormir el motor sin uso
     if s.reasoning_format and _has_flag(binary, "--reasoning-format"):
         a += ["--reasoning-format", s.reasoning_format]
+    if s.chat_template_kwargs and _has_flag(binary, "--chat-template-kwargs"):
+        a += ["--chat-template-kwargs", json.dumps(s.chat_template_kwargs, ensure_ascii=False)]
+    a += [x for x in s.extra_args if not x.startswith("-") or _has_flag(binary, x)] if s.extra_args else []
     a += _device_args(binary, s, ref)
     return a + list(extra or [])
 
@@ -120,9 +125,9 @@ def health(s: Settings, timeout: float = 1.5) -> Optional[str]:
         return None
 
 
-def read_pid(paths: Paths) -> Optional[int]:
+def read_pid(paths: Paths, pidfile: Optional[Path] = None) -> Optional[int]:
     try:
-        pid = int(paths.pidfile.read_text().strip())
+        pid = int((pidfile or paths.pidfile).read_text().strip())
     except (OSError, ValueError):
         return None
     if pid_alive(pid) and "llama-server" in process_cmdline(pid):
@@ -151,15 +156,23 @@ def _check_free(s: Settings) -> None:
         raise MapleError(_('El puerto {port} ya está en uso por otro programa. Cambia el puerto en Ajustes.', port=s.port))
 
 
-def start(paths: Paths, cfg: dict, rep: Reporter, extra: Optional[list[str]] = None, wait: float = 3.0) -> None:
-    """Arranca llama-server en segundo plano (PID en run/server.pid, registro en logs/server.log)."""
-    binary, ref, s = resolve(paths, cfg)
+def start(paths: Paths, cfg: dict, rep: Reporter, extra: Optional[list[str]] = None, wait: float = 3.0,
+          ref: Optional[models.ModelRef] = None, port: Optional[int] = None, pidfile: Optional[Path] = None,
+          log_path: Optional[Path] = None) -> None:
+    """Arranca llama-server en segundo plano (PID en run/server.pid, registro en logs/server.log).
+    Con ref/port/pidfile/log_path arranca un segundo motor (el revisor de los debates)."""
+    binary, ref, s = resolve(paths, cfg, ref)
+    models.check_engine(ref, paths, cfg, rep)
+    if port:
+        s = dataclasses.replace(s, port=port, alias_override=None)
     _check_free(s)
     paths.ensure()
     args = build_args(binary, ref, s, extra)
     rep.log(f"$ {binary.name} " + " ".join(args))
-    rotate_log(paths.server_log)
-    log = open(paths.server_log, "ab")
+    log_path = log_path or paths.server_log
+    pidfile = pidfile or paths.pidfile
+    rotate_log(log_path)
+    log = open(log_path, "ab")
     kw: dict = {}
     if IS_WINDOWS:
         kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
@@ -168,22 +181,22 @@ def start(paths: Paths, cfg: dict, rep: Reporter, extra: Optional[list[str]] = N
     p = subprocess.Popen([str(binary), *args], stdout=log, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, cwd=str(paths.base), close_fds=True, **kw)
     log.close()
-    paths.pidfile.write_text(str(p.pid))
+    pidfile.write_text(str(p.pid))
     time.sleep(wait)
     if p.poll() is not None:
-        raise MapleError(_("llama-server se cerró al arrancar. Últimas líneas del registro:") + "\n" + tail_log(paths))
+        raise MapleError(_("llama-server se cerró al arrancar. Últimas líneas del registro:") + "\n" + tail_log(paths, log=log_path))
     rep.log(_('✅ Servidor en {api_url}  (modelo: {v})', api_url=s.api_url, v=s.alias_override or ref.alias))
     rep.log(_('   Registro: {server_log}', server_log=paths.server_log))
 
 
-def stop(paths: Paths, cfg: dict, rep: Reporter) -> bool:
+def stop(paths: Paths, cfg: dict, rep: Reporter, pidfile: Optional[Path] = None) -> bool:
     stopped = False
-    pid = read_pid(paths)
+    pid = read_pid(paths, pidfile)
     if pid:
         rep.log(_('Deteniendo llama-server (PID {pid})', pid=pid))
         kill_pid(pid)
         stopped = True
-    paths.pidfile.unlink(missing_ok=True)
+    (pidfile or paths.pidfile).unlink(missing_ok=True)
     return stopped
 
 
@@ -243,9 +256,9 @@ def rotate_log(path: Path, max_bytes: int = 20 * 2**20) -> None:
         pass
 
 
-def tail_log(paths: Paths, n: int = 25) -> str:
+def tail_log(paths: Paths, n: int = 25, log: Optional[Path] = None) -> str:
     try:
-        lines = paths.server_log.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = (log or paths.server_log).read_text(encoding="utf-8", errors="replace").splitlines()
         return "\n".join(lines[-n:])
     except OSError:
         return _("(sin registro)")

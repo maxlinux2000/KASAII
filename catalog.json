@@ -1,135 +1,234 @@
 {
-  "schema": 1,
-  "updated": "2026-12-14",
-  "_comment": "Catálogo de servidores MCP que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
-  "servers": [
-    {
-      "id": "wikipedia",
-      "tier": "recommended",
-      "name": {
-        "es": "Wikipedia",
-        "en": "Wikipedia",
-        "fr": "Wikipédia",
-        "it": "Wikipedia"
-      },
-      "icon": "🌐",
-      "description": {
-        "es": "La Wikipedia entera en tu equipo, sin conexión, para que la IA no invente.",
-        "en": "The whole Wikipedia on your computer, offline, so the AI doesn't make things up.",
-        "fr": "Toute la Wikipédia sur votre ordinateur, hors ligne : l'IA n'invente plus rien.",
-        "it": "Tutta Wikipedia sul tuo computer, offline, perché l'IA non inventi."
-      },
-      "repo": "https://github.com/maxlinux2000/mcp-wikipedia",
-      "ref": "v2.0.0",
-      "folder": "wikipedia",
-      "homepage": "https://github.com/maxlinux2000/mcp-wikipedia",
-      "size": "≈ 15 GB",
-      "install": {
-        "posix": [
-          "sh",
-          "install.sh",
-          "--home",
-          "{target}",
-          "--no-service",
-          "-y"
-        ],
-        "windows": [
-          "cmd",
-          "/c",
-          "install-windows.bat",
-          "--home",
-          "{target}",
-          "--no-service",
-          "-y"
-        ]
-      }
+ "schema": 1,
+ "updated": "2026-12-16",
+ "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
+ "servers": [
+  {
+   "id": "wikipedia",
+   "tier": "recommended",
+   "name": {
+    "es": "Wikipedia",
+    "en": "Wikipedia",
+    "fr": "Wikipédia",
+    "it": "Wikipedia"
+   },
+   "icon": "🌐",
+   "description": {
+    "es": "La Wikipedia entera en tu equipo, sin conexión, para que la IA no invente.",
+    "en": "The whole Wikipedia on your computer, offline, so the AI doesn't make things up.",
+    "fr": "Toute la Wikipédia sur votre ordinateur, hors ligne : l'IA n'invente plus rien.",
+    "it": "Tutta Wikipedia sul tuo computer, offline, perché l'IA non inventi."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-wikipedia",
+   "ref": "v2.0.0",
+   "folder": "wikipedia",
+   "homepage": "https://github.com/maxlinux2000/mcp-wikipedia",
+   "size": "≈ 15 GB",
+   "install": {
+    "posix": [
+     "sh",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "cmd",
+     "/c",
+     "install-windows.bat",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ]
+   }
+  },
+  {
+   "id": "calculator",
+   "tier": "recommended",
+   "name": {
+    "es": "Calculadora",
+    "en": "Calculator",
+    "fr": "Calculatrice",
+    "it": "Calcolatrice"
+   },
+   "icon": "🧮",
+   "description": {
+    "es": "Cuentas exactas de 60 dígitos para que la IA no calcule de cabeza.",
+    "en": "Exact 60-digit maths so the AI never has to guess a calculation.",
+    "fr": "Des calculs exacts à 60 chiffres pour que l'IA ne calcule pas de tête.",
+    "it": "Calcoli esatti a 60 cifre, così l'IA non deve fare i conti a mente."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-calculator",
+   "ref": "v1.0.0",
+   "folder": "calculator",
+   "homepage": "https://github.com/maxlinux2000/mcp-calculator",
+   "size": "≈ 0.1 GB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-NoProfile",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService",
+     "-Yes"
+    ]
+   }
+  },
+  {
+   "id": "rag",
+   "tier": "recommended",
+   "name": {
+    "es": "RAG local (documentos)",
+    "en": "Local RAG (documents)",
+    "fr": "RAG local (documents)",
+    "it": "RAG locale (documenti)"
+   },
+   "icon": "📚",
+   "description": {
+    "es": "Busca en tus PDF, TXT y MD con búsqueda híbrida y OCR, en local.",
+    "en": "Search your PDF, TXT and MD files with hybrid search and OCR, locally.",
+    "fr": "Cherchez dans vos PDF, TXT et MD (recherche hybride, OCR), en local.",
+    "it": "Cerca nei tuoi PDF, TXT e MD con ricerca ibrida e OCR, in locale."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-rag",
+   "ref": "v0.12.0",
+   "folder": "rag",
+   "homepage": "https://github.com/maxlinux2000/mcp-rag",
+   "size": "≈ 2 GB",
+   "system_deps": "tesseract, ocrmypdf",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-TargetDir",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "maps",
+   "tier": "optional",
+   "name": {
+    "es": "Mapas",
+    "en": "Maps",
+    "fr": "Cartes",
+    "it": "Mappe"
+   },
+   "icon": "🗺️",
+   "description": {
+    "es": "Mapas sin conexión: busca lugares, calcula rutas A→B y usa tu GPS USB.",
+    "en": "Offline maps: find places, calculate A→B routes and use your USB GPS.",
+    "fr": "Cartes hors ligne : lieux, itinéraires A→B et GPS USB.",
+    "it": "Mappe offline: trova luoghi, calcola percorsi A→B e usa il tuo GPS USB."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-maps",
+   "ref": "v1.2.1",
+   "folder": "maps",
+   "homepage": "https://github.com/maxlinux2000/mcp-maps",
+   "size": "≈ 1–9 GB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  }
+ ],
+ "models": [
+  {
+   "id": "nemotron-3.5-lightning",
+   "icon": "🦅",
+   "family": "nemotron",
+   "experimental": true,
+   "roles": [
+    "reviewer"
+   ],
+   "name": {
+    "es": "Nemotron 3.5 Lightning 30B-A3B",
+    "en": "Nemotron 3.5 Lightning 30B-A3B",
+    "fr": "Nemotron 3.5 Lightning 30B-A3B",
+    "it": "Nemotron 3.5 Lightning 30B-A3B"
+   },
+   "summary": {
+    "es": "Ternario MoE de NVIDIA (3B activos por palabra). Revisor de los debates: otra familia que Maple.",
+    "en": "NVIDIA ternary MoE (3B active per token). Debate reviewer: a different family from Maple.",
+    "fr": "MoE ternaire de NVIDIA (3B actifs par mot). Relecteur des débats : une autre famille que Maple.",
+    "it": "MoE ternario di NVIDIA (3B attivi per parola). Revisore dei dibattiti: un'altra famiglia rispetto a Maple."
+   },
+   "alias": "nemotron-3.5-lightning",
+   "url": "https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF/resolve/main/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf",
+   "file": "Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf",
+   "size_bytes": 9472656320,
+   "size": "9.5 GB",
+   "sha256": "38854de649212dc2761006b75afbc41412e7531f763c3ff965bd31f969bb14f3",
+   "ram_gb": 12,
+   "min_engine": 11556,
+   "arch": "nemotron_h_moe",
+   "quant": "Q2_0 + Q8_0",
+   "tools": "unknown",
+   "license": "OpenMDW-1.1",
+   "attribution": "NVIDIA · Nota AI · boro64",
+   "homepage": "https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+   "settings": {
+    "context_size": 32768,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "chat_template_kwargs": {
+     "reasoning_effort": "medium"
     },
-    {
-      "id": "calculator",
-      "tier": "recommended",
-      "name": {
-        "es": "Calculadora",
-        "en": "Calculator",
-        "fr": "Calculatrice",
-        "it": "Calcolatrice"
-      },
-      "icon": "🧮",
-      "description": {
-        "es": "Cuentas exactas de 60 dígitos para que la IA no calcule de cabeza.",
-        "en": "Exact 60-digit maths so the AI never has to guess a calculation.",
-        "fr": "Des calculs exacts à 60 chiffres pour que l'IA ne calcule pas de tête.",
-        "it": "Calcoli esatti a 60 cifre, così l'IA non deve fare i conti a mente."
-      },
-      "repo": "https://github.com/maxlinux2000/mcp-calculator",
-      "ref": "v1.0.0",
-      "folder": "calculator",
-      "homepage": "https://github.com/maxlinux2000/mcp-calculator",
-      "size": "≈ 0.1 GB",
-      "install": {
-        "posix": [
-          "bash",
-          "install.sh",
-          "--home",
-          "{target}",
-          "--no-service",
-          "-y"
-        ],
-        "windows": [
-          "powershell",
-          "-NoProfile",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          "install.ps1",
-          "-Home",
-          "{target}",
-          "-NoService",
-          "-Yes"
-        ]
-      }
-    },
-    {
-      "id": "rag",
-      "tier": "recommended",
-      "name": {
-        "es": "RAG local (documentos)",
-        "en": "Local RAG (documents)",
-        "fr": "RAG local (documents)",
-        "it": "RAG locale (documenti)"
-      },
-      "icon": "📚",
-      "description": {
-        "es": "Busca en tus PDF, TXT y MD con búsqueda híbrida y OCR, en local.",
-        "en": "Search your PDF, TXT and MD files with hybrid search and OCR, locally.",
-        "fr": "Cherchez dans vos PDF, TXT et MD (recherche hybride, OCR), en local.",
-        "it": "Cerca nei tuoi PDF, TXT e MD con ricerca ibrida e OCR, in locale."
-      },
-      "repo": "https://github.com/maxlinux2000/mcp-rag",
-      "ref": "v0.12.0",
-      "folder": "rag",
-      "homepage": "https://github.com/maxlinux2000/mcp-rag",
-      "size": "≈ 2 GB",
-      "system_deps": "tesseract, ocrmypdf",
-      "install": {
-        "posix": [
-          "bash",
-          "install.sh",
-          "--home",
-          "{target}",
-          "--no-service",
-          "-y"
-        ],
-        "windows": [
-          "powershell",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          "install.ps1",
-          "-Home",
-          "{target}",
-          "-NoService"
-        ]
-      }
-    }
-  ]
+    "reasoning_efforts": [
+     "low",
+     "medium"
+    ],
+    "extra_args": [
+     "-fa",
+     "on",
+     "--cache-type-k",
+     "q8_0",
+     "--cache-type-v",
+     "q8_0"
+    ]
+   }
+  }
+ ]
 }

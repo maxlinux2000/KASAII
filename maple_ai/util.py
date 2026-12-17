@@ -47,12 +47,45 @@ class Reporter:
     def progress_done(self) -> None:
         pass
 
+    def steps(self, done: int, total: int, label: str = "") -> None:
+        """Avance por pasos («3 de 5»), p. ej. al arrancar KASAII."""
+        pass
+
     def confirm(self, question: str, default: bool = False) -> bool:
         return default
 
     def check_cancel(self) -> None:
         if self.cancel_event.is_set():
             raise Cancelled(_("Cancelado por el usuario."))
+
+
+def ram_total_bytes() -> Optional[int]:
+    """Memoria RAM total del equipo (None si no se puede saber)."""
+    try:
+        if IS_LINUX:
+            with open("/proc/meminfo", encoding="ascii") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        return int(line.split()[1]) * 1024
+        elif IS_MAC:
+            rc, out = capture(["sysctl", "-n", "hw.memsize"], timeout=10)
+            return int(out.strip()) if rc == 0 else None
+        elif IS_WINDOWS:
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = MS()
+            ms.dwLength = ctypes.sizeof(MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                return int(ms.ullTotalPhys)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
 
 
 def human_size(n: Optional[float]) -> str:

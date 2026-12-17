@@ -12,7 +12,7 @@ import json
 import os
 import platform
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -193,6 +193,8 @@ class Settings:
     model_id: str
     variant: str
     alias_override: Optional[str]
+    chat_template_kwargs: Optional[dict] = None     # ajustes propios del modelo (models.apply_model_settings)
+    extra_args: list = field(default_factory=list)
 
     @property
     def api_url(self) -> str:
@@ -247,4 +249,6 @@ def settings(cfg: dict) -> Settings:
 
 
 def running_from_appimage() -> Optional[str]:
-    return os.environ.get("APPIMAGE") or None
+    """KASAII empaquetado (AppImage, KASAII.app o instalador de Windows): se actualiza descargando
+    el paquete nuevo desde la página de la release, no sustituyendo su código."""
+    return os.environ.get("APPIMAGE") or os.environ.get("KASAII_PACKAGED") or None

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Tienda">
+  <!-- Tienda de KASAII: tiendecita de barrio con toldo a rayas que vende software (dibujo original) -->
+  <rect x="10" y="22" width="44" height="34" rx="3" fill="#F1EBDD" stroke="#2A2522" stroke-width="2.5"/>
+  <!-- escaparate con los «productos» -->
+  <rect x="14" y="32" width="25" height="19" rx="2" fill="#2E3440" stroke="#2A2522" stroke-width="2"/>
+  <rect x="17" y="35" width="5" height="4.5" rx="1.2" fill="#5DBB7A"/>
+  <rect x="24" y="35" width="5" height="4.5" rx="1.2" fill="#C4322A"/>
+  <rect x="31" y="35" width="5" height="4.5" rx="1.2" fill="#9B7FD1"/>
+  <path d="M17 42h2.6a1.7 1.7 0 1 1 3.4 0H25.5v2.6a1.7 1.7 0 1 1 0 3.4V49H17z" fill="#E8B33C"/>
+  <rect x="28" y="42" width="8" height="7" rx="1.5" fill="#4FA3D9"/>
+  <path d="M30.8 43.8l-1.5 1.7 1.5 1.7M33.2 43.8l1.5 1.7-1.5 1.7" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- puerta -->
+  <rect x="42" y="32" width="8.5" height="24" rx="1.5" fill="#C4322A" stroke="#2A2522" stroke-width="2"/>
+  <circle cx="48" cy="44.5" r="1.1" fill="#F1EBDD"/>
+  <!-- toldo a rayas con festón -->
+  <rect x="8" y="14" width="8" height="9" fill="#C4322A"/><rect x="16" y="14" width="8" height="9" fill="#F1EBDD"/><rect x="24" y="14" width="8" height="9" fill="#C4322A"/><rect x="32" y="14" width="8" height="9" fill="#F1EBDD"/><rect x="40" y="14" width="8" height="9" fill="#C4322A"/><rect x="48" y="14" width="8" height="9" fill="#F1EBDD"/>
+  <rect x="8" y="14" width="48" height="9" fill="none" stroke="#2A2522" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M8 23a4 4 0 0 0 8 0z" fill="#C4322A" stroke="#2A2522" stroke-width="2" stroke-linejoin="round"/><path d="M16 23a4 4 0 0 0 8 0z" fill="#F1EBDD" stroke="#2A2522" stroke-width="2" stroke-linejoin="round"/><path d="M24 23a4 4 0 0 0 8 0z" fill="#C4322A" stroke="#2A2522" stroke-width="2" stroke-linejoin="round"/><path d="M32 23a4 4 0 0 0 8 0z" fill="#F1EBDD" stroke="#2A2522" stroke-width="2" stroke-linejoin="round"/><path d="M40 23a4 4 0 0 0 8 0z" fill="#C4322A" stroke="#2A2522" stroke-width="2" stroke-linejoin="round"/><path d="M48 23a4 4 0 0 0 8 0z" fill="#F1EBDD" stroke="#2A2522" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="5" y="9" width="54" height="6" rx="3" fill="#8E2620" stroke="#2A2522" stroke-width="1"/>
+</svg>

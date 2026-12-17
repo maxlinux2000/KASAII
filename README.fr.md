@@ -275,7 +275,7 @@ apparaît sans mettre à jour KASAII. La carte est l'exception : elle a son prop
 
 Protocole optionnel avec la page intégrée : KASAII l'ouvre avec `?embed=kasaii&theme=dark|light` et lui envoie
 `{type:'kasaii:theme'}` au changement de thème. La page peut envoyer `{type:'kasaii:add-to-chat', cite, text}` pour
-ajouter un extrait comme contexte du chat. Les détails sont dans le « Contrat pour les serveurs MCP ».
+ajouter un extrait comme contexte du chat. Les détails sont dans le [Contrat pour les serveurs MCP](docs/contrato-mcp.md).
 
 ### Catalogue de serveurs MCP
 
@@ -296,6 +296,27 @@ marqué **NUEVO** (nouveau). Hors connexion, la dernière copie est utilisée.
 Un serveur copié à la main dans `IA_DIR/MCP/` pendant que KASAII est ouvert est aussi détecté et démarré tout seul
 (dès que son dossier ne change plus, environ 30 s). Terminal : `kasaii catalog list|refresh|install|uninstall <id>`.
 Le format des entrées est décrit dans `docs/catalogo.md` (en espagnol).
+
+### Contrat pour les serveurs MCP
+
+[docs/contrato-mcp.md](docs/contrato-mcp.md) (en espagnol) est le guide pour qui écrit un serveur MCP pour
+KASAII : ce qu'il doit respecter pour que KASAII puisse l'installer depuis la boutique, le démarrer, le surveiller
+et l'arrêter sans que l'utilisateur voie jamais un terminal. Il couvre le dossier et `mcp.json`, les lanceurs et
+installateurs pour Linux, macOS et Windows, les quatre langues, la fiche `kasaii.json` de la boutique, la
+configuration initiale, les programmes qui demandent des droits administrateur, les README en quatre langues et la
+licence GPL-3.0. Il se termine par une liste pour vérifier un serveur avant de le publier.
+
+### Boutique et agent relecteur
+
+- **🧩 Boutique** (bouton de la barre supérieure) : serveurs MCP avec leur fiche (captures, outils, prérequis,
+  permissions), file d'installation et modèles du catalogue. La première fois que KASAII fonctionne, une carte
+  propose les outils recommandés. Si un serveur a besoin d'un programme du système, KASAII le signale et ne
+  l'installe que lorsque vous appuyez sur « 🔑 Installer » (la fenêtre du système demande le mot de passe).
+  Détails : [docs/catalogo.md](docs/catalogo.md) (en espagnol).
+- **🥊 Agent relecteur** (sous la zone de message) : Maple répond avec ses outils et un second modèle d'une autre
+  famille (Nemotron 3.5 Lightning, MoE ternaire) cherche les erreurs, à tour de rôle et dans des bulles opposées,
+  jusqu'à ce qu'il approuve. Le modèle du relecteur se télécharge à la première utilisation ; avec peu de RAM les deux
+  modèles se relaient en mémoire. Détails : [docs/agente-revisor.md](docs/agente-revisor.md) (en espagnol).
 
 ### Nouvelles versions de KASAII
 

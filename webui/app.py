@@ -291,9 +291,10 @@ def mcp_apps(probe: bool = True) -> list[dict[str, Any]]:
         if not isinstance(data, dict) or data.get("enabled") is False:
             continue
         name = data.get("name") or cfg_path.parent.name
-        if name == maps_id or cfg_path.parent.name == "maps":
-            continue
         setup = data.get("setup_url") or ""   # interfaz provisional de primera configuración
+        # el mapa tiene su propio panel junto al chat; solo sale aquí mientras le falte la configuración inicial
+        if (name == maps_id or cfg_path.parent.name == "maps") and not setup:
+            continue
         url = setup or data.get("web_url") or data.get("webui_url") or ""
         if not url and cfg_path.parent.name == "rag":   # RAG antiguo: el puerto web solo está en config.env
             env = _read_env_file(cfg_path.parent / "config.env")
@@ -763,18 +764,22 @@ class ThinkSplitter:
             return out
 
 
-def maple_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ctx=None):
-    """Genera eventos {'type': 'thinking'|'content', 'text'} y al final {'type': 'end', ...}."""
+def maple_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ctx=None, url=None, model=None, extra=None):
+    """Genera eventos {'type': 'thinking'|'content', 'text'} y al final {'type': 'end', ...}.
+    url/model: otro motor (el revisor de los debates); extra: campos añadidos a la petición."""
     global _SEND_NUM_CTX
-    payload = {"model": maple_model(), "messages": messages, "temperature": temperature,
+    base_url = url or maple_url()
+    payload = {"model": model or maple_model(), "messages": messages, "temperature": temperature,
                "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True}}
+    if extra:
+        payload.update(extra)
     if tools:
         payload["tools"], payload["tool_choice"] = tools, "auto"
     if num_ctx and _SEND_NUM_CTX:
         payload["num_ctx"] = num_ctx   # pista para servidores que la admiten (Ollama…); si la rechazan, se reintenta sin ella
 
     def mk_req():
-        return urllib.request.Request(maple_url().rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
+        return urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=json.dumps(payload).encode(),
                                       headers={"Content-Type": "application/json", "Accept": "text/event-stream"}, method="POST")
     split, content, calls, usage = ThinkSplitter(), [], {}, {}
     chunks, t_first, t_req = 0, None, time.perf_counter()
@@ -900,8 +905,10 @@ def _run_tool(route, name, args, web):
     return mcp_call_tool(route["server"], route["tool"], args)
 
 
-def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384):
-    """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done)."""
+def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384,
+                 url=None, model=None, extra=None, system_extra=None):
+    """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done).
+    url/model/extra/system_extra: para los turnos del debate (otro motor e instrucciones de su papel)."""
     t_start = time.perf_counter()
     web = web or {}
     try:
@@ -909,7 +916,7 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
         tools, routing = build_openai_tools([by_id[i] for i in enabled_ids if i in by_id], bool(web.get("enabled")))
         messages = list(messages)
         maps_id = maps_config(False)["id"]
-        notes = [_t("Responde en el idioma en que escribe el usuario.")]
+        notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario.")]
         if web.get("enabled"):
             notes.append(_t("Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera "
                             "información actual o que no conozcas con certeza, y cita las URLs. Hoy es {d}.",
@@ -931,7 +938,7 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
             if dropped and not notified:
                 notified = True
                 yield {"type": "notice", "text": _t("Contexto de {c} tokens: se omitieron {n} mensajes antiguos.", c=num_ctx, n=dropped)}
-            inner, end = maple_stream(fitted, use_tools, temperature, max_tokens, num_ctx), None
+            inner, end = maple_stream(fitted, use_tools, temperature, max_tokens, num_ctx, url=url, model=model, extra=extra), None
             try:
                 for ev in inner:
                     if ev["type"] == "end":
@@ -968,9 +975,115 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
         body = (e.read() or b"")[:300].decode("utf-8", "replace") if e.fp else ""
         yield {"type": "error", "message": _t("El motor respondió HTTP {c}: {b}", c=e.code, b=body)}
     except urllib.error.URLError as e:
-        yield {"type": "error", "message": _t("El motor no responde ({u}): {e}", u=maple_url(), e=e)}
+        yield {"type": "error", "message": _t("El motor no responde ({u}): {e}", u=url or maple_url(), e=e)}
     except Exception as e:
         yield {"type": "error", "message": str(e)}
+
+
+# ── Agente revisor: debate por turnos entre dos modelos (receta en maple_ai/debates/) ──
+DEBATE_CRITIQUE_CHARS = 1500
+
+
+def _debate_tools(role, enabled_ids):
+    """Herramientas de un papel: «all» = las que el usuario tiene activadas; si no, la lista de la receta."""
+    avail = {s["id"] for s in discover_mcp_servers()}
+    if role.get("tools") == "all":
+        return [i for i in enabled_ids if i in avail]
+    want = set(role.get("tools") or [])
+    return [i for i in avail if i in want or i.split("-")[-1] in want]
+
+
+def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096, num_ctx=16384, context=None):
+    """Debate por turnos: el autor responde (con herramientas), el revisor critica, el autor corrige…
+    hasta el veredicto «aprobado» o el número de rondas de la receta. Solo pasan de uno a otro las
+    respuestas finales (nunca el razonamiento interno). Con poca RAM los modelos se turnan en memoria."""
+    mod = admin_api()
+    if mod is None:
+        yield {"type": "error", "message": _t("El agente revisor necesita la gestión de KASAII ({e}).", e=_admin_err)}
+        yield {"type": "done"}
+        return
+    try:
+        plan = mod.debate_plan(rid)
+    except Exception as e:
+        yield {"type": "error", "message": str(e)}
+        yield {"type": "done"}
+        return
+    if not plan["ready"]:
+        yield {"type": "debate_missing", "plan": plan}
+        yield {"type": "done"}
+        return
+    rec, roles, mode = plan["recipe"], plan["roles"], plan["mode"]
+    rounds = rec["rounds"]
+    yield {"type": "debate_start", "recipe": {"id": rec["id"], "name": rec["name"], "rounds": rounds}, "mode": mode,
+           "roles": {k: {"name": v["name"], "emoji": v["emoji"], "color": v["color"], "model": v["model_label"]}
+                     for k, v in roles.items()}}
+    a_role, r_role = roles["author"], roles["reviewer"]
+    a_tools, r_tools = _debate_tools(a_role, enabled_ids), _debate_tools(r_role, enabled_ids)
+    author_msgs = list(context or []) + [{"role": "user", "content": task}]
+    critiques, approved, rnd = [], False, 0
+
+    def turn(role_key, role, msgs, tools, use_web):
+        """Un turno: arranca (o cambia) el motor de ese papel y ejecuta el agente. Devuelve el texto final."""
+        eng = None
+        for ev in mod.debate_engine(role["model_id"], mode):
+            if ev["type"] == "engine":
+                eng = ev
+            else:
+                yield {**ev, "role": role_key}
+        if not eng:
+            raise RuntimeError(_t("No se pudo arrancar el motor de {r}.", r=role["name"]))
+        out = []
+        extra = {"chat_template_kwargs": role["chat_template_kwargs"]} if role.get("chat_template_kwargs") else None
+        gen = agent_stream(msgs, tools, use_web, temperature, max_tokens, num_ctx=num_ctx,
+                           url=eng["url"], model=eng["model"], extra=extra, system_extra=role.get("system"))
+        try:
+            for ev in gen:
+                t = ev.get("type")
+                if t == "done":
+                    continue
+                if t == "content":
+                    out.append(ev["text"])
+                if t == "round" and ev.get("n", 0) > 0 and out:
+                    out.append("\n\n")
+                if t == "error":
+                    raise RuntimeError(ev.get("message") or "error")
+                yield {**ev, "role": role_key}
+        finally:
+            gen.close()
+        return "".join(out).strip()
+
+    try:
+        for rnd in range(1, rounds + 1):
+            yield {"type": "turn", "role": "author", "round": rnd, "rounds": rounds}
+            answer = yield from turn("author", a_role, author_msgs, a_tools, web)
+            if not answer:
+                raise RuntimeError(_t("El autor no ha dado ninguna respuesta."))
+            author_msgs.append({"role": "assistant", "content": answer})
+            yield {"type": "turn", "role": "reviewer", "round": rnd, "rounds": rounds}
+            prev = "".join(f"\n- {_t('Ronda {n}', n=i + 1)}: {c}" for i, c in enumerate(critiques))
+            review_req = (_t("Tarea original del usuario:") + f"\n{task}\n\n"
+                          + _t("Respuesta del autor (ronda {n} de {t}):", n=rnd, t=rounds) + f"\n{answer}\n"
+                          + (("\n" + _t("Tus críticas anteriores (resumidas):") + prev + "\n") if critiques else ""))
+            critique = yield from turn("reviewer", r_role, [{"role": "user", "content": review_req}], r_tools, None)
+            v = mod.debate_verdict(critique)
+            yield {"type": "verdict", "round": rnd, "value": v}
+            if v == "approved":
+                approved = True
+                break
+            critiques.append(critique[-DEBATE_CRITIQUE_CHARS:])
+            if rnd < rounds:
+                author_msgs.append({"role": "user", "content": _t("Revisión recibida:") + f"\n{critique}\n\n"
+                                    + _t("Corrige tu respuesta teniendo en cuenta la revisión y devuelve la respuesta completa. Recuerda la tarea original:")
+                                    + f"\n{task}"})
+        yield {"type": "debate_end", "approved": approved, "rounds": rnd}
+    except Exception as e:
+        yield {"type": "error", "message": str(e)}
+    finally:
+        try:
+            mod.debate_finish()
+        except Exception:
+            pass
+    yield {"type": "done"}
 
 
 # Icono de la pestaña: el ronin con sombrero kasa y el tajo bermellón (concepto A, «El corte»)
@@ -1077,11 +1190,67 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
 .badge.ok{color:var(--good)}.badge.setup{color:var(--warn)}
 .tb-pill.new{background:#C4322A;color:#F1EBDD}
 .apps-tab .setup{color:var(--warn)}
+.ico-store{display:inline-block;width:1.3em;height:1.3em;vertical-align:-.3em;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' role='img' aria-label='Tienda'%3E %3Crect x='10' y='22' width='44' height='34' rx='3' fill='%23F1EBDD' stroke='%232A2522' stroke-width='2.5'/%3E %3Crect x='14' y='32' width='25' height='19' rx='2' fill='%232E3440' stroke='%232A2522' stroke-width='2'/%3E %3Crect x='17' y='35' width='5' height='4.5' rx='1.2' fill='%235DBB7A'/%3E %3Crect x='24' y='35' width='5' height='4.5' rx='1.2' fill='%23C4322A'/%3E %3Crect x='31' y='35' width='5' height='4.5' rx='1.2' fill='%239B7FD1'/%3E %3Cpath d='M17 42h2.6a1.7 1.7 0 1 1 3.4 0H25.5v2.6a1.7 1.7 0 1 1 0 3.4V49H17z' fill='%23E8B33C'/%3E %3Crect x='28' y='42' width='8' height='7' rx='1.5' fill='%234FA3D9'/%3E %3Cpath d='M30.8 43.8l-1.5 1.7 1.5 1.7M33.2 43.8l1.5 1.7-1.5 1.7' fill='none' stroke='%23fff' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round'/%3E %3Crect x='42' y='32' width='8.5' height='24' rx='1.5' fill='%23C4322A' stroke='%232A2522' stroke-width='2'/%3E %3Ccircle cx='48' cy='44.5' r='1.1' fill='%23F1EBDD'/%3E %3Crect x='8' y='14' width='8' height='9' fill='%23C4322A'/%3E%3Crect x='16' y='14' width='8' height='9' fill='%23F1EBDD'/%3E%3Crect x='24' y='14' width='8' height='9' fill='%23C4322A'/%3E%3Crect x='32' y='14' width='8' height='9' fill='%23F1EBDD'/%3E%3Crect x='40' y='14' width='8' height='9' fill='%23C4322A'/%3E%3Crect x='48' y='14' width='8' height='9' fill='%23F1EBDD'/%3E %3Crect x='8' y='14' width='48' height='9' fill='none' stroke='%232A2522' stroke-width='2.5' stroke-linejoin='round'/%3E %3Cpath d='M8 23a4 4 0 0 0 8 0z' fill='%23C4322A' stroke='%232A2522' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 23a4 4 0 0 0 8 0z' fill='%23F1EBDD' stroke='%232A2522' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M24 23a4 4 0 0 0 8 0z' fill='%23C4322A' stroke='%232A2522' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M32 23a4 4 0 0 0 8 0z' fill='%23F1EBDD' stroke='%232A2522' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M40 23a4 4 0 0 0 8 0z' fill='%23C4322A' stroke='%232A2522' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M48 23a4 4 0 0 0 8 0z' fill='%23F1EBDD' stroke='%232A2522' stroke-width='2' stroke-linejoin='round'/%3E %3Crect x='5' y='9' width='54' height='6' rx='3' fill='%238E2620' stroke='%232A2522' stroke-width='1'/%3E %3C/svg%3E") center/contain no-repeat;flex-shrink:0}
+.ico-store.big{width:1.6em;height:1.6em;vertical-align:-.35em}
+#tb-head-bar{display:none;width:110px;height:6px;accent-color:#C4322A;flex-shrink:0}
+#top .panel-head>span:first-child,#tb-store-btn,#tb-off-btn,#tb-update-btn{white-space:nowrap;flex-shrink:0}
+#tb-head-job{flex-shrink:1;min-width:60px}
+.k-modal{position:fixed;inset:0;z-index:900;display:none;align-items:flex-start;justify-content:center;background:rgba(10,10,12,.62);backdrop-filter:blur(2px);padding:4vh 12px;overflow:auto}
+.k-modal.open{display:flex}
+.k-sheet{background:var(--bg2);border:1px solid var(--border);border-radius:14px;width:min(1000px,100%);padding:18px 20px;color:var(--text);box-shadow:0 10px 40px rgba(0,0,0,.35);position:relative}
+.k-sheet h2{margin:0 0 4px;font-size:20px}.k-sheet .sub{color:var(--muted);font-size:13px;margin-bottom:12px}
+.k-x{position:absolute;top:12px;right:12px}
+.st-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.st-bar input{flex:1;min-width:200px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:7px 10px;font:inherit}
+.chip{border:1px solid var(--border);background:transparent;color:var(--text);border-radius:999px;padding:3px 11px;font:inherit;font-size:12.5px;cursor:pointer}
+.chip.on{background:var(--bg3);border-color:#C4322A}
+.st-sec{margin:16px 0 8px;font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+.st-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:10px}
+.st-card{border:1px solid var(--border);border-radius:12px;background:var(--bg);padding:12px;display:flex;flex-direction:column;gap:6px;cursor:pointer;min-width:0}
+.st-card:hover{border-color:var(--accent)}
+.st-top{display:flex;gap:10px;align-items:center;min-width:0}
+.st-ico{width:46px;height:46px;border-radius:11px;background:var(--bg3);display:flex;align-items:center;justify-content:center;font-size:26px;flex-shrink:0;overflow:hidden}
+.st-ico img{width:100%;height:100%;object-fit:contain}
+.st-ico.big{width:72px;height:72px;font-size:42px;border-radius:16px}
+.st-name{font-weight:700;overflow:hidden;text-overflow:ellipsis}.st-meta{font-size:11.5px;color:var(--muted)}
+.st-sum{font-size:12.5px;color:var(--soft);flex:1}
+.st-acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.st-foot{position:sticky;bottom:-18px;margin:14px -20px -18px;padding:10px 20px;background:var(--bg3);border-top:1px solid var(--border);border-radius:0 0 14px 14px;display:flex;gap:10px;align-items:center}
+.st-shots{display:flex;gap:10px;overflow-x:auto;padding:4px 0 10px}
+.st-shots img{height:230px;border-radius:8px;border:1px solid var(--border);background:var(--bg3);flex-shrink:0;cursor:zoom-in}
+.st-cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);gap:18px}
+@media (max-width:760px){.st-cols{grid-template-columns:1fr}}
+.st-dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;font-size:13px;margin:0}
+.st-dl dt{color:var(--muted)}.st-dl dd{margin:0;word-break:break-word}
+.st-tool{border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-bottom:6px;font-size:13px}
+.st-tool .ex{color:var(--muted);font-style:italic;font-size:12px}
+.wl-item{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);border-radius:10px;margin-bottom:6px;background:var(--bg);cursor:pointer}
+.wl-item .ci{font-size:22px;line-height:1}
+.prog-card{border:1px solid var(--warn);border-radius:var(--radius);background:var(--bg3);padding:10px 12px;margin-bottom:14px}
+.prog-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;padding:6px 0;border-top:1px solid var(--border)}
+.prog-row:first-of-type{border-top:0}
+.dbt-tools{display:inline-flex;align-items:center;gap:8px;margin-left:14px}
+.dbt-tools select{background:var(--bg2);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:2px 6px;font:inherit;font-size:12px;max-width:200px}
+.agent-row{max-width:820px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:6px}
+.agent-row .msg{max-width:88%;width:auto;margin:0;border-color:transparent;background:var(--ab-d,var(--bg3));border-radius:16px 16px 16px 4px}
+:root[data-theme=light] .agent-row .msg{background:var(--ab-l,var(--bg3))}
+.agent-row.reviewer .msg{align-self:flex-end;border-radius:16px 16px 4px 16px}
+.agent-h{display:flex;gap:8px;align-items:center;font-size:12px;font-weight:700;margin-bottom:4px;white-space:normal}
+.agent-h .am{font-weight:400;color:var(--muted)}
+.round-sep{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--muted);margin:4px 0}
+.round-sep:before,.round-sep:after{content:"";flex:1;border-top:1px dashed var(--border)}
+.vbadge{font-size:10.5px;font-weight:800;border-radius:999px;padding:1px 8px;margin-left:auto;white-space:nowrap}
+.vbadge.ok{background:var(--good);color:#fff}.vbadge.ch{background:var(--warn);color:#111}
+.dbt-end{text-align:center;font-size:12.5px;color:var(--soft);margin:2px 0 6px}
+.dbt-line{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:6px 0}
 </style>
 </head><body>
 <div id="k-off" role="alertdialog" aria-labelledby="k-off-t"><div class="box">
   <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#141416"/><g transform="translate(-5 -4.5) scale(0.172)" fill="#F1EBDD"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/></g><path d="M33,63 Q44,30 63,1 Q53,38 33,63 Z" fill="#C4322A"/></svg>
   <h2 id="k-off-t">KASAII está apagado</h2><p id="k-off-p">Motor, servidores MCP y WebUI se han parado. Vuelve a abrirlo con su icono.</p></div></div>
+<div id="k-store" class="k-modal" role="dialog" aria-modal="true" aria-label="Tienda" onclick="if(event.target===this)storeClose()"><div class="k-sheet" id="k-store-sheet"></div></div>
+<div id="k-welcome" class="k-modal" role="dialog" aria-modal="true" aria-label="Bienvenida"><div class="k-sheet" id="k-welcome-sheet" style="max-width:680px"></div></div>
+<div id="k-debate" class="k-modal" role="dialog" aria-modal="true" aria-label="Agente revisor" onclick="if(event.target===this)dbtClose()"><div class="k-sheet" id="k-debate-sheet" style="max-width:640px"></div></div>
 <div id="app">
   <div id="top" class="panel">
     <div class="panel-head" onclick="togglePanel('top')" title="Gestión de modelos, motor y servidor">
@@ -1089,6 +1258,8 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
       <span class="tb-pill" id="tb-head-srv"><span class="dot" id="tb-head-dot"></span><span id="tb-head-srv-t">…</span></span>
       <span class="tb-pill" id="tb-head-model">—</span>
       <span class="tb-pill" id="tb-head-job" style="display:none"></span>
+      <progress id="tb-head-bar" max="1000" aria-label="Progreso"></progress>
+      <button type="button" class="btn sm" id="tb-store-btn" title="Servidores MCP y modelos para instalar" onclick="event.stopPropagation();storeOpen()"><span class="ico-store" aria-hidden="true"></span> Tienda</button>
       <span class="tb-pill new" id="tb-head-cat" style="display:none" title="Servidores nuevos en el catálogo"></span>
       <button type="button" class="btn sm primary" id="tb-update-btn" style="display:none;margin-left:auto" onclick="event.stopPropagation();admUpdate()"></button>
       <button type="button" class="btn sm danger" id="tb-off-btn" style="margin-left:auto" title="Apagar KASAII: motor, servidores MCP y WebUI" onclick="event.stopPropagation();admShutdown()">⏻ Apagar</button>
@@ -1106,6 +1277,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
           <details id="tb-log-wrap"><summary class="tb-hint" style="cursor:pointer">Registro</summary><pre class="tb-log" id="tb-log"></pre></details>
         </div>
 
+        <div id="tb-progs" class="prog-card" style="display:none"></div>
         <div class="tb-grid">
           <div class="tb-card">
             <h4>Servidor (llama-server)</h4>
@@ -1136,14 +1308,14 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
           <div style="overflow-x:auto"><table class="tb-table">
             <thead><tr><th></th><th>Modelo</th><th>Alias API</th><th>Tamaño</th><th>Estado</th><th>Notas</th><th></th></tr></thead>
             <tbody id="tb-models"></tbody></table></div>
-          <h4 style="margin-top:14px">Añadir modelo ternario (GGUF TQ1_0 / TQ2_0)</h4>
+          <h4 style="margin-top:14px">Añadir modelo ternario (GGUF TQ1_0 / TQ2_0 / Q2_0)</h4>
           <div class="tb-row">
             <input type="text" id="tb-add-src" placeholder="https://huggingface.co/org/repo/blob/main/modelo-TQ2_0.gguf · hf://org/repo/f.gguf · /ruta/local.gguf"/>
             <input type="text" id="tb-add-alias" placeholder="alias en la API (opcional)" style="flex:0 1 200px;min-width:140px"/>
           </div>
           <div class="tb-row">
             <label><input type="checkbox" id="tb-add-use" checked/> usarlo como activo</label>
-            <label title="Registrar aunque no tenga tensores TQ1_0/TQ2_0"><input type="checkbox" id="tb-add-any"/> permitir no ternario</label>
+            <label title="Registrar aunque no tenga tensores TQ1_0/TQ2_0/Q2_0"><input type="checkbox" id="tb-add-any"/> permitir no ternario</label>
             <button type="button" class="btn primary" onclick="admAdd()">＋ Añadir</button>
             <span class="tb-hint">Se descarga en IA/Modelos y se analiza la cabecera GGUF. Repos privados: variable HF_TOKEN.</span>
           </div>
@@ -1187,7 +1359,8 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
           </div>
           <div class="tb-card" style="grid-column:1/-1;min-width:0" id="tb-cat-card">
             <h4>🧩 Catálogo de servidores MCP <span class="tb-hint" id="tb-cat-src"></span>
-              <button type="button" class="btn sm" style="margin-left:auto" onclick="admCatRefresh()" id="tb-cat-refresh">↻ Comprobar novedades</button></h4>
+              <button type="button" class="btn sm primary" style="margin-left:auto" onclick="storeOpen()"><span class="ico-store" aria-hidden="true"></span> Abrir la tienda</button>
+              <button type="button" class="btn sm" onclick="admCatRefresh()" id="tb-cat-refresh">↻ Comprobar novedades</button></h4>
             <div class="tb-sub" id="tb-cat-msg" style="margin-bottom:8px"></div>
             <div class="cat-grid" id="tb-cat"></div>
             <div class="tb-sub" id="tb-upd" style="margin-top:10px"></div>
@@ -1211,7 +1384,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
     <div class="panel-body"><div id="hist-list" class="muted">—</div></div>
   </div>
   <div id="left" class="panel">
-    <div class="panel-head" onclick="togglePanel('left')"><span id="apps-head">📚 RAG</span><span class="chev" id="chev-left">▸</span></div>
+    <div class="panel-head" onclick="togglePanel('left')"><span id="apps-head" title="Interfaces de los servidores MCP" aria-label="Interfaces de los servidores MCP">🧩</span><span class="chev" id="chev-left">▸</span></div>
     <div class="panel-body"><div class="apps-wrap">
       <div class="apps-tabs" id="apps-tabs" role="tablist" aria-label="Interfaces de los servidores MCP"></div>
       <div id="apps-msg" class="apps-msg" style="display:none"></div>
@@ -1259,14 +1432,11 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
       <div class="ctools">
         <label class="switch sm" title="Permitir al modelo buscar en internet"><input type="checkbox" id="web-toggle" onchange="updateWebHint()"/><span class="slider"></span></label>
         <span>🌐 Acceso a internet</span><span id="web-hint">desactivado</span>
+        <span class="dbt-tools"><label class="switch sm" title="Agente revisor: un segundo modelo revisa las respuestas"><input type="checkbox" id="dbt-toggle" onchange="dbtToggle()"/><span class="slider"></span></label>
+          <span>🥊 Agente revisor</span><select id="dbt-recipe" style="display:none" onchange="dbtSave();dbtCheck()" aria-label="Receta de debate"></select></span>
       </div>
     </div></div>
     <aside id="mappane">
-      <div class="mp-head"><strong>🗺️</strong><input id="mp-q" type="search" placeholder="Buscar lugar…" onkeydown="if(event.key==='Enter')mapSearch()"/>
-        <span id="mp-click" class="muted"></span>
-        <label class="mp-ctx" title="Añade el último clic del mapa como contexto al siguiente mensaje"><input type="checkbox" id="mp-ctx"/> clic→chat</label>
-        <button type="button" class="ibtn" onclick="reloadMap()" title="Recargar">↻</button>
-        <button type="button" class="ibtn" onclick="toggleMapPane(false)" title="Cerrar">✕</button></div>
       <div id="mp-msg" class="muted"></div>
       <div id="mp-wrap"><button type="button" id="mp-full" class="mp-full" onclick="mapFull()"></button><iframe id="mp-frame" title="Mapa" referrerpolicy="no-referrer"></iframe></div>
     </aside></div>
@@ -1397,7 +1567,7 @@ async function appsLoad(){
   $('apps-pill').textContent=state.apps.length?state.apps.map(a=>(a.up?'':'○ ')+icon(a)+' '+a.display_name).join(' · '):'📚 RAG';
   if(!state.apps.some(a=>a.key===state.appSel))state.appSel=state.apps.length?state.apps[0].key:null;
   const sel=state.apps.find(a=>a.key===state.appSel);
-  $('apps-head').textContent='📚 RAG';
+  $('apps-head').textContent='🧩';
   $('apps-tabs').innerHTML=state.apps.map(a=>`<button type="button" role="tab" class="apps-tab${a.key===state.appSel?' on':''}" aria-selected="${a.key===state.appSel}" onclick="appsPick(${ja(a.key)})" title="${esc(a.description||a.web_url)}"><span class="dot ${a.up?'ok':''}"></span>${esc(icon(a))} ${esc(a.display_name)}${a.setup?' <span class="setup" title="'+esc(tr('Pendiente de configurar'))+'">⚙</span>':''}</button>`).join('');
   $('apps-tabs').style.display=state.apps.length>1?'':'none';
   appsShow();
@@ -1476,8 +1646,19 @@ function paintAssistant(d,m){
     const o=sl.firstElementChild;if(o)o.addEventListener('toggle',ev=>{if(ev.target===o)m._toolsOpen=o.open})}
   d.querySelector('.answer').innerHTML=(m.wake&&!m.content)?'<p class="k-wake"><span class="k-spin" aria-hidden="true"></span>'+esc(m.wake)+'</p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
   d.querySelector('.slot-err').innerHTML=m.error?'<span class="err">'+esc(m.error)+'</span>':'';
+  const vs=d.querySelector('.vslot');if(vs)vs.innerHTML=m.verdict?(m.verdict==='approved'?'<span class="vbadge ok">'+tr('✔ APROBADO')+'</span>':'<span class="vbadge ch">'+tr('✎ CAMBIOS')+'</span>'):'';
+  const se=d.querySelector('.slot-end');if(se)se.innerHTML=m.debateEnd?'<div class="dbt-end">'+(m.debateEnd.approved?tr('✔ El revisor aprueba la respuesta (ronda {n}).',{n:m.debateEnd.rounds}):tr('Sin acuerdo tras {n} rondas: la última respuesta del autor queda con los cambios pendientes que señala el revisor.',{n:m.debateEnd.rounds}))+'</div>':'';
 }
+const ASSIST_SLOTS=()=>'<div class="meta"></div><div class="slot-think"></div><div class="slot-tools"></div><div class="answer md"></div><div class="slot-err"></div><div class="msg-actions"><button class="ibtn" data-a="copymd" title="'+esc(tr('Copia el texto tal cual, con su código markdown'))+'">'+tr('📋 Copiar Respuesta MD')+'</button><button class="ibtn" data-a="copytxt" title="'+esc(tr('Copia el texto sin sintaxis markdown'))+'">'+tr('📋 Copiar Respuesta')+'</button><button class="ibtn" data-a="copyall" title="'+esc(tr('Razonamiento + respuesta'))+'">'+tr('📋 Copiar Respuesta + Razonamiento')+'</button></div>';
+function agentEl(m,i){   // burbuja del debate: el autor a un lado, el revisor al otro, cada uno con su color
+  const a=m.ainfo||{},w=document.createElement('div');w.className='agent-row '+m.agent;
+  if(m.agent==='author'&&m.round)w.innerHTML='<div class="round-sep">'+tr('Ronda {n} de {t}',{n:m.round,t:m.rounds||m.round})+'</div>';
+  const d=document.createElement('div');d.className='msg assistant agent '+m.agent;d.dataset.i=i;
+  if(a.color){if(a.color.dark)d.style.setProperty('--ab-d',a.color.dark);if(a.color.light)d.style.setProperty('--ab-l',a.color.light)}
+  d.innerHTML=`<div class="agent-h"><span>${esc(a.emoji||'')} ${esc(a.name||'')}</span><span class="am">${esc(a.model||'')}</span><span class="vslot" style="margin-left:auto"></span></div>`+ASSIST_SLOTS();
+  w.appendChild(d);w.insertAdjacentHTML('beforeend','<div class="slot-end"></div>');paintAssistant(w,m);return w}
 function msgEl(m,i){
+  if(m.agent)return agentEl(m,i);
   const d=document.createElement('div');d.className='msg '+m.role+(m._context?' context':'');d.dataset.i=i;
   if(m.role==='user')d.innerHTML=`<div class="txt">${esc(m.content)}</div><div class="msg-actions"><button class="ibtn" data-a="edit" title="${esc(tr('Corregir la pregunta y reenviarla'))}">${tr('✏️ Editar')}</button><button class="ibtn" data-a="copy">${tr('📋 Copiar pregunta')}</button></div>`;
   else{d.innerHTML='<div class="meta"></div><div class="slot-think"></div><div class="slot-tools"></div><div class="answer md"></div><div class="slot-err"></div><div class="msg-actions"><button class="ibtn" data-a="copymd" title="'+esc(tr('Copia el texto tal cual, con su código markdown'))+'">'+tr('📋 Copiar Respuesta MD')+'</button><button class="ibtn" data-a="copytxt" title="'+esc(tr('Copia el texto sin sintaxis markdown'))+'">'+tr('📋 Copiar Respuesta')+'</button><button class="ibtn" data-a="copyall" title="'+esc(tr('Razonamiento + respuesta'))+'">'+tr('📋 Copiar Respuesta + Razonamiento')+'</button></div>';paintAssistant(d,m)}
@@ -1502,7 +1683,7 @@ function startEdit(el,i){
   ta.focus();ta.setSelectionRange(ta.value.length,ta.value.length)}
 function resend(el,i){
   if(state.busy)return;const t=el.querySelector('textarea').value.trim();if(!t)return;
-  const old=state.messages[i];state.messages.splice(i);state.messages.push({role:'user',content:t,_context:old._context});runChat()}
+  const old=state.messages[i];state.messages.splice(i);state.messages.push({role:'user',content:t,_context:old._context});runSend()}
 function autosize(){const t=$('input');t.style.height='auto';t.style.height=Math.min(t.scrollHeight,160)+'px'}
 $('input').addEventListener('input',autosize);
 function onKey(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}}
@@ -1510,12 +1691,13 @@ function setSendMode(b){const s=$('send-btn');s.textContent=b?'■':'↑';s.titl
 function onSendClick(){if(state.busy){state.abort&&state.abort.abort()}else sendMessage()}
 function sendMessage(){
   if(state.busy)return;const t=$('input').value.trim();if(!t)return;
-  $('input').value='';autosize();state.messages.push({role:'user',content:t});runChat()}
+  $('input').value='';autosize();state.messages.push({role:'user',content:t});runSend()}
+function runSend(){if(dbtOn())runDebate();else runChat()}
+/* historial que se envía al modelo: sin las críticas del revisor ni las versiones superadas del autor */
+function chatHist(){return state.messages.filter(m=>!(m.role==='assistant'&&!(m.content||'').trim())&&m.agent!=='reviewer'&&!m.superseded).map(({role,content})=>({role,content}))}
 async function runChat(){
   state.busy=true;document.body.classList.add('busy');setSendMode(true);
-  const hist=state.messages.filter(m=>!(m.role==='assistant'&&!(m.content||'').trim())).map(({role,content})=>({role,content}));
-  if($('mp-ctx').checked&&state.mapClick&&hist.length&&hist[hist.length-1].role==='user'){const c=state.mapClick;
-    hist[hist.length-1].content+='\n\n'+tr('[Contexto: el usuario hizo clic en el mapa en lat {lat}, lon {lon} (zoom {zoom})]',{lat:c.lat.toFixed(5),lon:c.lon.toFixed(5),zoom:c.zoom});state.mapClick=null;$('mp-click').textContent=''}
+  const hist=chatHist();
   const m={role:'assistant',content:'',thinking:'',tool_trace:[],_live:true};
   state.messages.push(m);renderMessages();scheduleSave();
   const box=$('messages'),el=box.lastElementChild;$('status-text').textContent=tr('Generando…');
@@ -1582,13 +1764,12 @@ async function loadMapFrame(){
   msg.innerHTML=w.map(esc).join('<br>');
   if(c.reachable)fr.src=c.embed_url}
 function mapPost(m){const fr=$('mp-frame'),o=mapOrigin();if(fr.contentWindow&&o)fr.contentWindow.postMessage(m,o)}
-function mapSearch(){const q=val('mp-q').trim();if(q)mapPost({type:'mcp-maps:search',query:q})}
 window.addEventListener('message',e=>{
   if(!state.maps||e.source!==$('mp-frame').contentWindow||e.origin!==mapOrigin())return;
   const d=e.data;if(!d||d.source!=='mcp-maps')return;
   if(d.type==='ready')state.mapReady=true;
   else if(d.type==='click'&&Number.isFinite(d.lat)&&Number.isFinite(d.lon)){
-    state.mapClick={lat:d.lat,lon:d.lon,zoom:d.zoom};$('mp-click').textContent=`📍 ${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}`}});
+    state.mapClick={lat:d.lat,lon:d.lon,zoom:d.zoom}}});
 /* ── Markdown (renderizador propio, seguro: todo se escapa antes) ── */
 const MD_LI=/^(\s*)([-*+]|\d+[.)])\s+(.*)$/,MD_HR=/^\s*([-*_])(\s*\1){2,}\s*$/,MD_TS=/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 function mdInline(t){
@@ -1685,7 +1866,7 @@ let saveT=null;
 function chatPayload(){
   return state.messages.filter(m=>!(m.role==='assistant'&&!m.content&&!m.thinking&&!(m.tool_trace||[]).length&&!m.error)).map(m=>{
     const o={role:m.role,content:m.content||''};
-    for(const k of ['thinking','tool_trace','stats','error','stopped','notice'])if(m[k]&&(!Array.isArray(m[k])||m[k].length))o[k]=m[k];
+    for(const k of ['thinking','tool_trace','stats','error','stopped','notice','agent','round','rounds','debate','verdict','ainfo','superseded','debateEnd'])if(m[k]&&(!Array.isArray(m[k])||m[k].length))o[k]=m[k];
     if(m._context)o._context=true;return o})}
 function scheduleSave(){clearTimeout(saveT);saveT=setTimeout(saveChatNow,500)}
 async function saveChatNow(){
@@ -1748,6 +1929,7 @@ async function admLoad(force){
   if(st.job&&st.job.state==='running'&&adm.jobId!==st.job.id)admWatch(st.job);
   if(!adm.autoOpened){adm.autoOpened=true;
     if((!st.engine.installed||!st.active.present)&&state.open===null)togglePanel('top')}
+  if(st.welcome&&st.welcome.show&&!adm.welcomeSeen&&!(st.job&&st.job.state==='running')){adm.welcomeSeen=true;welcomeShow(st.welcome)}
 }
 function srvText(s,ses){return s.health==='ok'?['ok',tr('En marcha')]:s.health==='loading'?['warn',tr('Cargando el modelo…')]:
   s.port_busy?['bad',tr('Puerto ocupado por otro programa')]:s.pid?['warn',tr('Arrancando…')]:
@@ -1776,14 +1958,15 @@ function admRender(){
     $('tb-eng-actions').innerHTML=`<button type="button" class="btn primary" onclick="admInstall()">${tr('⬇ Instalar Maple')}</button>`;}
   // tabla de modelos
   $('tb-models').innerHTML=st.models.map(m=>{
-    const estado=m.present?(m.external?tr('✔ fichero local'):tr('✔ descargado')):m.partial?tr('parcial ({p})',{p:esc(m.partial)}):'—';
+    const estado=m.present?(m.external?tr('✔ fichero local'):tr('✔ descargado')):m.partial?tr('parcial ({p})',{p:esc(m.partial)}):(m.kind==='catalog'?tr('se descarga al usarlo'):'—');
     const b=[];
-    if(!m.present&&m.url)b.push(`<button type="button" class="btn sm" onclick="admDownload(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
+    if(!m.present&&m.url)b.push(`<button type="button" class="btn sm" onclick="${m.kind==='catalog'?'admPrepare':'admDownload'}(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
     if(!m.active)b.push(`<button type="button" class="btn sm${m.present?' primary':''}" onclick="admUse(${ja(m.id)})">${tr('★ Usar')}</button>`);
     if(m.present)b.push(`<button type="button" class="ibtn" title="${esc(tr('Analizar GGUF'))}" onclick="admInfo(${ja(m.id)})">ℹ</button>`);
     if(m.kind==='custom'||m.present||m.partial)b.push(`<button type="button" class="ibtn" title="${esc(m.kind==='custom'?tr('Quitar de la lista'):tr('Borrar el fichero'))}" onclick="admRemove(${ja(m.id)})">🗑</button>`);
-    return `<tr class="${m.active?'active':''}"><td>${m.active?'★':''}</td><td>${esc(m.label)}</td><td><code>${esc(m.alias)}</code></td>
-      <td>${esc(m.size_hint)}</td><td>${estado}</td><td class="nt">${esc(m.notes)}</td><td class="act">${b.join(' ')}</td></tr>`}).join('');
+    const extra=m.kind==='catalog'?modelExtra(m):'';
+    return `<tr class="${m.active?'active':''}"><td>${m.active?'★':''}</td><td>${m.icon?esc(m.icon)+' ':''}${esc(m.label)}${m.experimental?' <span class="badge setup">'+tr('🧪 experimental')+'</span>':''}</td><td><code>${esc(m.alias)}</code></td>
+      <td>${esc(m.size_hint)}</td><td>${estado}</td><td class="nt">${esc(m.notes)}${extra}</td><td class="act">${b.join(' ')}</td></tr>`}).join('');
   // ajustes (no pisar lo que se está editando)
   if(!adm.dirty)admRenderSettings();
   // instalación del motor
@@ -1807,6 +1990,7 @@ function admRender(){
     '<ul style="margin:0 0 10px;padding-left:18px;font-size:13px">'+bg.map(s=>`<li><code>${esc(s.name)}</code> · ${esc(s.kind)}${s.active?' · '+tr('activo'):''}<span class="tb-hint"> — ${tr('para volver a activarlo:')} <code>${esc(s.restore)}</code></span></li>`).join('')+'</ul>'+
     '<button type="button" class="btn primary sm" onclick="admServices()">'+tr('Desactivarlos (reversible)')+'</button>';
   admRenderCatalog(st);
+  renderPrograms(st.programs||[]);
   // sesión
   const se=st.session;$('tb-shortcuts').textContent=st.shortcuts?tr('Rehacer iconos'):tr('Crear iconos de escritorio y menú');
   $('tb-ses-t').innerHTML=(se.shutting_down?tr('Apagando…'):
@@ -1815,6 +1999,29 @@ function admRender(){
   $('tb-sys').innerHTML=`${esc(st.os)} ${esc(st.arch||'')} · IA_DIR <code>${esc(st.ia_dir)}</code> · KASAII ${esc(st.version)}`+
     (st.legacy_service?'<br>'+tr('⚠ Hay un servicio antiguo «maple-server» (de sistema). «Instalar Maple» se ofrece a quitarlo.'):'');
 }
+function reqText(r){   // requisitos de un modelo del catálogo: motor y memoria
+  const o=[];if(!r)return o;
+  if(r.engine_ok===false)o.push('⚠ '+tr('motor b{need} o posterior (tienes b{have})',{need:r.min_engine,have:r.engine_build}));
+  else if(r.engine_ok===null&&r.min_engine)o.push(tr('motor b{need} o posterior',{need:r.min_engine}));
+  if(r.ram_gb)o.push((r.ram_ok===false?'⚠ ':'')+tr('~{g} GB de RAM',{g:r.ram_gb})+(r.ram_total_gb?' '+tr('(tienes {t} GB)',{t:r.ram_total_gb}):''));
+  return o}
+function modelExtra(m){
+  const o=reqText(m.requirements).map(esc);
+  if(m.license)o.push(esc(tr('Licencia {l}',{l:m.license}))+(m.attribution?' · '+esc(m.attribution):''));
+  if(m.homepage)o.push(`<a href="${esc(m.homepage)}" target="_blank" rel="noopener">${tr('ficha ↗')}</a>`);
+  let sel='';const ef=m.reasoning_efforts||[];
+  if(ef.length)sel=`<label class="tb-hint" style="display:inline-flex;gap:4px;align-items:center;margin-top:4px">${tr('Razonamiento')} <select onchange="admModelSet(${ja(m.id)},'reasoning_effort',this.value)">`+
+    ef.map(x=>`<option value="${esc(x)}" ${((m.settings||{}).reasoning_effort||'')===x?'selected':''}>${esc(x)}</option>`).join('')+'</select></label>';
+  return (o.length?'<br>'+o.join(' · '):'')+(sel?'<br>'+sel:'')}
+async function admModelSet(id,key,value){try{await admPost('model/setting',{id,key,value});admLoad()}catch(e){admErr(e)}}
+async function admPrepare(id,silent){
+  const m=(adm.st.models||[]).find(x=>x.id===id);if(!m)return;
+  const r=m.requirements||{},w=[tr('¿Descargar {m} ({s})?',{m:m.label,s:m.size_hint})];
+  if(r.ram_ok===false)w.push(tr('⚠ Este equipo tiene {t} GB de RAM y el modelo necesita unos {g} GB: irá muy lento o no funcionará.',{t:r.ram_total_gb,g:r.ram_gb}));
+  if(r.engine_ok===false)w.push(tr('Antes se actualizará el motor llama.cpp (necesita b{need} o posterior).',{need:r.min_engine}));
+  if(m.license)w.push(tr('Licencia {l}',{l:m.license})+(m.attribution?' · '+m.attribution:''));
+  if(!silent&&!confirm(w.join('\n\n')))return false;
+  try{await admPost('model/prepare',{id});return true}catch(e){admErr(e);return false}}
 function admRenderCatalog(st){
   const c=st.catalog||{rows:[]},u=st.update||{};
   // botón «Actualizar»: solo existe si hay una release más nueva
@@ -1822,7 +2029,7 @@ function admRenderCatalog(st){
   if(u.available){ub.textContent=tr('⬆ Actualizar a {v}',{v:u.latest});ub.title=tr('KASAII {v} disponible (tienes {c})',{v:u.latest,c:u.current})+(u.notes?'\n\n'+u.notes.slice(0,600):'')}
   const nNew=c.rows.filter(r=>r.new).length,nUpd=c.rows.filter(r=>r.update).length;
   const hc=$('tb-head-cat');hc.style.display=(nNew||nUpd)?'':'none';
-  hc.textContent='🧩 '+[nNew?tn(nNew,'{n} nuevo','{n} nuevos'):'',nUpd?tn(nUpd,'{n} por actualizar','{n} por actualizar'):''].filter(Boolean).join(' · ');
+  hc.innerHTML='<span class="ico-store"></span> '+esc([nNew?tn(nNew,'{n} nuevo','{n} nuevos'):'',nUpd?tn(nUpd,'{n} por actualizar','{n} por actualizar'):''].filter(Boolean).join(' · '));
   $('tb-cat-src').textContent=c.configured?('· '+(c.source==='remoto'?'GitHub':tr('incluido en KASAII'))+(c.updated?' · '+c.updated:'')+(c.fetched_at?' · '+tr('comprobado {d}',{d:fmtDT(c.fetched_at*1000)}):'')):'';
   $('tb-cat-msg').innerHTML=!c.configured?tr('Aún no está configurado el repositorio de KASAII en GitHub (ajuste {k} en {f}). Cuando lo esté, aquí aparecerán los servidores que se pueden instalar.',{k:'<code>kasaii.github_repo</code>',f:'<code>maple_config.json</code>'}):
     c.error?tr('⚠ No se pudo descargar el catálogo: {e} · se muestra la última copia.',{e:esc(c.error)}):
@@ -1944,13 +2151,211 @@ function admJobRender(j){
   $('tb-job-state').className=j.state==='error'?'err':'tb-hint';
   $('tb-job-cancel').style.display=run?'':'none';$('tb-job-close').style.display=run?'none':'';
   const pr=$('tb-job-prog');
-  if(run&&j.progress&&j.progress.total){pr.value=1000*j.progress.done/j.progress.total;$('tb-job-prog-t').textContent=`${j.progress.label} · ${Math.round(100*j.progress.done/j.progress.total)} % · ${j.progress.text}`}
+  if(run&&j.progress&&j.progress.steps){pr.value=1000*j.progress.done/Math.max(1,j.progress.total);$('tb-job-prog-t').textContent=`${j.progress.text} · ${j.progress.label}`}
+  else if(run&&j.progress&&j.progress.total){pr.value=1000*j.progress.done/j.progress.total;$('tb-job-prog-t').textContent=`${j.progress.label} · ${Math.round(100*j.progress.done/j.progress.total)} % · ${j.progress.text}`}
   else if(run){pr.removeAttribute('value');$('tb-job-prog-t').textContent=j.progress?`${j.progress.label} · ${j.progress.text}`:''}
   else{pr.value=j.state==='done'?1000:0;$('tb-job-prog-t').textContent=''}
-  const hj=$('tb-head-job');hj.style.display=run?'':'none';
-  if(run)hj.textContent='⏳ '+j.title+(j.progress&&j.progress.total?` ${Math.round(100*j.progress.done/j.progress.total)} %`:'');
+  const hj=$('tb-head-job'),hb=$('tb-head-bar');hj.style.display=run?'':'none';hb.style.display=run?'block':'none';
+  if(run){const p=j.progress;
+    hj.textContent='⏳ '+j.title+(p?(p.steps?' · '+p.text+(p.label?' · '+p.label:''):(p.total?` ${Math.round(100*p.done/p.total)} %`:'')):'');
+    hj.title=hj.textContent;
+    if(p&&p.total)hb.value=Math.max(20,1000*p.done/p.total);else hb.removeAttribute('value')}
 }
-loadCfg();setTheme(document.documentElement.dataset.theme||'dark');
+
+/* ───────── Programas externos que necesitan permisos de administrador ───────── */
+function renderPrograms(list){
+  const box=$('tb-progs');box.style.display=list.length?'':'none';if(!list.length){box.innerHTML='';return}
+  box.innerHTML='<h4 style="margin:0 0 4px">'+tr('🔑 Programas que faltan')+'</h4><div class="tb-hint" style="margin-bottom:4px">'+tr('Algunos servidores MCP necesitan programas del sistema. KASAII no instala nada con permisos de administrador sin que pulses el botón.')+'</div>'+
+    list.map(p=>{const why=p.why?' — '+esc(p.why):'',opt=p.optional?' <span class="badge">'+tr('opcional')+'</span>':'';
+      let act='';
+      if(p.method==='admin')act=`<button type="button" class="btn primary sm" onclick="progInstall(${ja(p.server)},${ja(p.name)})">${tr('🔑 Instalar (pide la contraseña)')}</button><code class="tb-hint">${esc(p.command)}</code>`;
+      else if(p.method==='download')act=`<a class="btn primary sm" href="${esc(p.url)}" target="_blank" rel="noopener">${tr('⬇ Descargar el instalador')}</a>`+(p.post?'<span class="tb-hint">'+esc(p.post)+'</span>':'');
+      else act='<span class="tb-hint">'+tr('Instálalo con el gestor de programas de tu sistema y pulsa «Comprobar de nuevo».')+'</span>';
+      return `<div class="prog-row"><span><strong>${esc(p.server_name)}</strong> ${tr('necesita')} «${esc(p.name)}»${why}${opt}</span>${act}</div>`}).join('')+
+    `<div class="tb-row" style="margin:6px 0 0"><button type="button" class="btn sm" onclick="progRecheck()">${tr('↻ Comprobar de nuevo')}</button></div>`}
+async function progInstall(server,name){
+  if(!confirm(tr('KASAII va a instalar «{n}». El sistema te pedirá la contraseña de administrador.',{n:name})))return;
+  try{await admPost('program/install',{server,name});if(state.open!=='top')togglePanel('top')}catch(e){admErr(e)}}
+async function progRecheck(){try{const d=await admPost('program/recheck');renderPrograms(d.programs||[])}catch(e){admErr(e)}}
+
+/* ───────── Cartel de bienvenida: herramientas recomendadas tras instalar KASAII ───────── */
+const TIER_NAME={recommended:tr('Recomendadas'),optional:tr('Opcionales'),extra:tr('Extra')};
+function welcomeShow(w){
+  const groups=['recommended','optional','extra'].map(t=>[t,w.items.filter(x=>x.tier===t)]).filter(g=>g[1].length);
+  $('k-welcome-sheet').innerHTML=`<h2>${tr('¡KASAII está listo! 🎉')}</h2><div class="sub">${tr('Elige las herramientas que quieres darle. Se instalan una detrás de otra y puedes añadir o quitar más cuando quieras en la Tienda.')}</div>`+
+    groups.map(([t,items])=>`<div class="st-sec">${esc(tr(TIER_NAME[t]))}</div>`+items.map(x=>`<label class="wl-item"><input type="checkbox" class="wl-cb" value="${esc(x.id)}" data-size="${esc(x.size||'')}" ${t==='recommended'?'checked':''}/><span class="ci">${esc(x.icon)}</span><span style="flex:1"><strong>${esc(x.name)}</strong> <span class="tb-hint">${x.size?'📦 '+esc(x.size):''}</span><br><span class="tb-hint">${esc(x.description||'')}</span>${x.system_deps?'<br><span class="tb-hint">'+tr('Necesita: {d}',{d:esc(x.system_deps)})+'</span>':''}</span></label>`).join('')).join('')+
+    `<div class="tb-row" style="margin-top:14px"><button type="button" class="btn primary" onclick="welcomeInstall()">${tr('⬇ Instalar las elegidas')}</button><button type="button" class="btn" onclick="welcomeLater()">${tr('Ahora no')}</button>
+     <span class="tb-hint">${tr('Algunas necesitan una configuración inicial (p. ej. elegir el mapa o la Wikipedia): aparecerá en el panel 📚.')}</span></div>`;
+  $('k-welcome').classList.add('open')}
+async function welcomeInstall(){
+  const ids=[...document.querySelectorAll('.wl-cb:checked')].map(x=>x.value);
+  if(!ids.length){welcomeLater();return}
+  $('k-welcome').classList.remove('open');
+  try{await admPost('catalog/install_many',{ids});if(state.open!=='top')togglePanel('top')}catch(e){admErr(e)}}
+async function welcomeLater(){$('k-welcome').classList.remove('open');try{await admPost('welcome/dismiss')}catch(e){}}
+
+/* ───────── Tienda: servidores MCP (fichas de su kasaii.json) y modelos del catálogo ───────── */
+const CAT_NAME={utilities:tr('Utilidades'),knowledge:tr('Conocimiento'),productivity:tr('Productividad'),media:tr('Multimedia'),development:tr('Desarrollo'),home:tr('Hogar'),communication:tr('Comunicación'),education:tr('Educación'),science:tr('Ciencia'),games:tr('Juegos')};
+const OS_NAME={linux:'Linux',macos:'macOS',windows:'Windows'};
+const PERM_NAME={network:tr('Red'),files:tr('Ficheros'),devices:tr('Dispositivos'),code:tr('Código')};
+const sto={rows:[],cat:'all',q:'',sel:null,queue:new Set(),timer:null};
+function stAsset(r,p){return '/api/admin/store/asset?id='+encodeURIComponent(r.id)+'&path='+encodeURIComponent(p)}
+function stIcon(r,big){const e=esc(r.emoji||r.icon||'🧩');
+  return `<span class="st-ico${big?' big':''}">`+(r.icon_path?`<img src="${stAsset(r,r.icon_path)}" alt="" onerror="this.parentNode.textContent=this.dataset.e" data-e="${e}">`:e)+'</span>'}
+function stBadges(r){const t=[];
+  if(r.new)t.push('<span class="badge new">'+tr('NUEVO')+'</span>');
+  if(r.update)t.push(`<span class="badge upd">${esc(r.installed_ref||'?')} → ${esc(r.ref)}</span>`);
+  else if(r.installed)t.push('<span class="badge ok">'+tr('✔ instalado')+'</span>');
+  if(r.setup)t.push('<span class="badge setup">'+tr('⚙ pendiente de configurar')+'</span>');
+  if(r.programs&&r.programs.some(p=>!p.bundled&&!p.optional))t.push('<span class="badge" title="'+esc(tr('Necesita instalar programas del sistema (pide la contraseña de administrador)'))+'">🔑</span>');
+  if(!r.compatible)t.push(`<span class="badge">${tr('requiere KASAII {v}',{v:esc(r.min_kasaii)})}</span>`);
+  return t.join(' ')}
+function stActs(r,detail){const busy=adm.jobRunning,dis=busy||!r.compatible?' disabled':'',b=[];
+  if(!r.installed){b.push(`<button type="button" class="btn primary sm"${dis} onclick="event.stopPropagation();storeInstall([${ja(r.id)}])">${tr('⬇ Instalar')}</button>`);
+    if(!detail)b.push(`<label class="tb-hint" onclick="event.stopPropagation()"><input type="checkbox" ${sto.queue.has(r.id)?'checked':''} onchange="stQueue(${ja(r.id)},this.checked)"/> ${tr('a la cola')}</label>`)}
+  else{if(r.update)b.push(`<button type="button" class="btn primary sm"${dis} onclick="event.stopPropagation();storeInstall([${ja(r.id)}])">${tr('⬆ Actualizar')}</button>`);
+    if(r.setup||r.up)b.push(`<button type="button" class="btn sm" onclick="event.stopPropagation();storeClose();state.appSel=${ja(r.folder)};if(state.open!=='left')togglePanel('left');else appsLoad()">${tr('Abrir')}</button>`);
+    if(detail)b.push(`<button type="button" class="btn sm"${busy?' disabled':''} onclick="admCatRemove(${ja(r.id)})">${tr('🗑 Desinstalar')}</button>`)}
+  return b.join(' ')}
+function stQueue(id,on){on?sto.queue.add(id):sto.queue.delete(id);storeRender()}
+async function storeOpen(){$('k-store').classList.add('open');sto.sel=null;await storeLoad()}
+function storeClose(){$('k-store').classList.remove('open');clearTimeout(sto.timer)}
+async function storeLoad(){
+  try{const d=await api('/api/admin/store');sto.rows=d.rows||[];sto.pending=d.pending;sto.cat_info=d.catalog}catch(e){$('k-store-sheet').innerHTML='<span class="err">'+esc(e.message)+'</span>';return}
+  if(!adm.st)await admLoad().catch(()=>{});
+  storeRender();clearTimeout(sto.timer);
+  if(sto.pending&&$('k-store').classList.contains('open'))sto.timer=setTimeout(storeLoad,2500)}
+function storeRender(){
+  const sh=$('k-store-sheet');if(sto.sel)return storeDetail(sto.sel);
+  const cats=[...new Set(sto.rows.map(r=>r.category))];
+  const q=sto.q.toLowerCase(),match=r=>(sto.cat==='all'||r.category===sto.cat)&&(!q||[r.name,r.summary,r.long,(r.tags||[]).join(' ')].join(' ').toLowerCase().includes(q));
+  const models=((adm.st||{}).models||[]).filter(m=>m.kind==='catalog');
+  let body='';
+  if(sto.cat==='models')body=models.length?'<div class="st-grid">'+models.map(modelCard).join('')+'</div>':'<p class="muted">'+tr('El catálogo no tiene modelos por ahora.')+'</p>';
+  else{const rows=sto.rows.filter(match);
+    body=['recommended','optional','extra'].map(t=>{const rs=rows.filter(r=>r.tier===t);if(!rs.length)return '';
+      return `<div class="st-sec">${esc(tr(TIER_NAME[t]))}</div><div class="st-grid">`+rs.map(r=>`<div class="st-card" onclick="sto.sel=${ja(r.id)};storeRender()">
+        <div class="st-top">${stIcon(r)}<div style="min-width:0"><div class="st-name">${esc(r.name)}</div><div class="st-meta">${esc(tr(CAT_NAME[r.category]||r.category))}${r.size?' · '+esc(r.size):''}</div></div></div>
+        <div>${stBadges(r)}</div><div class="st-sum">${esc(r.summary||'')}</div><div class="st-acts">${stActs(r)}</div></div>`).join('')+'</div>'}).join('')||'<p class="muted">'+tr('No hay nada que coincida con la búsqueda.')+'</p>'}
+  const ci=sto.cat_info||{};
+  sh.innerHTML=`<button type="button" class="btn sm k-x" onclick="storeClose()">✕</button><h2><span class="ico-store big" aria-hidden="true"></span> ${tr('Tienda de KASAII')}</h2>
+    <div class="sub">${tr('Herramientas (servidores MCP) y modelos para tu KASAII. Todo se instala en tu carpeta IA y funciona en este equipo.')}${ci.error?' · ⚠ '+esc(ci.error):''}${sto.pending?' · '+tr('cargando fichas…'):''}</div>
+    <div class="st-bar"><input type="search" placeholder="${esc(tr('Buscar…'))}" value="${esc(sto.q)}" oninput="sto.q=this.value;storeRender();const i=document.querySelector('.st-bar input');i.focus();i.setSelectionRange(i.value.length,i.value.length)"/>
+      <button type="button" class="chip${sto.cat==='all'?' on':''}" onclick="sto.cat='all';storeRender()">${tr('Todo')}</button>`+
+      cats.map(c=>`<button type="button" class="chip${sto.cat===c?' on':''}" onclick="sto.cat=${ja(c)};storeRender()">${esc(tr(CAT_NAME[c]||c))}</button>`).join('')+
+      `<button type="button" class="chip${sto.cat==='models'?' on':''}" onclick="sto.cat='models';storeRender()">${tr('🧠 Modelos')}</button></div>`+body+
+    (sto.queue.size?`<div class="st-foot"><strong>${tn(sto.queue.size,'{n} en la cola','{n} en la cola')}</strong><button type="button" class="btn primary" ${adm.jobRunning?'disabled':''} onclick="storeInstall([...sto.queue])">${tr('⬇ Instalar la cola')}</button><button type="button" class="btn sm" onclick="sto.queue.clear();storeRender()">${tr('Vaciar')}</button></div>`:'')}
+function modelCard(m){const r=reqText(m.requirements).map(esc).join('<br>');
+  const b=[];if(!m.present)b.push(`<button type="button" class="btn primary sm" ${adm.jobRunning?'disabled':''} onclick="admPrepare(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
+  else if(!m.active)b.push(`<button type="button" class="btn sm" onclick="admUse(${ja(m.id)})">${tr('★ Usar como principal')}</button>`);
+  if(m.present)b.push(`<button type="button" class="btn sm" onclick="admRemove(${ja(m.id)})">${tr('🗑 Borrar el fichero')}</button>`);
+  return `<div class="st-card" style="cursor:default"><div class="st-top"><span class="st-ico">${esc(m.icon||'🧠')}</span><div style="min-width:0"><div class="st-name">${esc(m.label)}</div><div class="st-meta">${esc(m.size_hint)}${m.quant?' · '+esc(m.quant):''}</div></div></div>
+    <div>${m.experimental?'<span class="badge setup">'+tr('🧪 experimental')+'</span> ':''}${m.present?'<span class="badge ok">'+tr('✔ descargado')+'</span>':''}${(m.roles||[]).includes('reviewer')?' <span class="badge">'+tr('🥊 revisor')+'</span>':''}</div>
+    <div class="st-sum">${esc(m.notes||'')}</div><div class="st-meta">${r}${m.license?'<br>'+esc(tr('Licencia {l}',{l:m.license}))+(m.attribution?' · '+esc(m.attribution):''):''}</div>
+    <div class="st-acts">${b.join(' ')}${m.homepage?` <a class="tb-hint" href="${esc(m.homepage)}" target="_blank" rel="noopener">${tr('ficha ↗')}</a>`:''}</div></div>`}
+function storeDetail(id){
+  const r=sto.rows.find(x=>x.id===id);if(!r){sto.sel=null;return storeRender()}
+  const sh=$('k-store-sheet'),gb=v=>v==null?'—':(v<1?Math.round(v*1024)+' MB':v+' GB');
+  const shots=r.screenshots.length?'<div class="st-shots">'+r.screenshots.map(p=>`<img src="${stAsset(r,p)}" alt="" loading="lazy" onclick="window.open(this.src,'_blank','noopener')">`).join('')+'</div>':'';
+  const tools=r.tools.length?`<h4>${tr('Lo que puede hacer')}</h4>`+r.tools.map(t=>`<div class="st-tool"><code>${esc(t.name)}</code> — ${esc(t.description)}${t.examples.length?'<div class="ex">'+t.examples.map(x=>'«'+esc(x)+'»').join('<br>')+'</div>':''}</div>`).join(''):'';
+  const progs=r.programs.length?r.programs.map(p=>esc(p.name)+(p.bundled?' ✔ '+tr('incluido'):p.optional?' ('+tr('opcional')+')':' 🔑 '+tr('hay que instalarlo'))).join('<br>'):'—';
+  const perms=Object.entries(r.permissions||{}).map(([k,v])=>`<dt>${esc(tr(PERM_NAME[k]||k))}</dt><dd>${esc(v)}</dd>`).join('');
+  sh.innerHTML=`<button type="button" class="btn sm k-x" onclick="storeClose()">✕</button><button type="button" class="btn sm" onclick="sto.sel=null;storeRender()">${tr('← Volver')}</button>
+    <div class="st-top" style="margin:14px 0 8px">${stIcon(r,true)}<div><h2>${esc(r.name)}</h2><div class="st-meta">${esc(tr(CAT_NAME[r.category]||r.category))} · ${esc(r.ref||r.version||'')}${r.license?' · '+esc(r.license):''}</div><div style="margin-top:4px">${stBadges(r)}</div></div>
+    <div class="st-acts" style="margin-left:auto">${stActs(r,true)}</div></div>${shots}
+    <div class="st-cols"><div><p>${esc(r.summary||'')}</p>${r.long?'<div class="md">'+md(r.long)+'</div>':''}${tools}</div>
+    <div><h4>${tr('Requisitos')}</h4><dl class="st-dl"><dt>${tr('Sistemas')}</dt><dd>${(r.os||[]).map(o=>OS_NAME[o]||esc(o)).join(', ')||'—'}</dd><dt>${tr('Memoria')}</dt><dd>${gb(r.ram_gb)}</dd>
+      <dt>${tr('Disco')}</dt><dd>${gb(r.disk_gb)}${r.disk_after_setup_gb?' → '+gb(r.disk_after_setup_gb)+' '+tr('tras configurarlo'):''}</dd><dt>${tr('Programas')}</dt><dd>${progs}</dd></dl>
+      ${perms?`<h4>${tr('Qué hace en tu equipo')}</h4><dl class="st-dl">${perms}</dl>`:''}
+      <h4>${tr('Origen')}</h4><div class="tb-hint">${r.homepage?`<a href="${esc(r.homepage)}" target="_blank" rel="noopener">${esc(r.homepage)}</a>`:'—'}${r.manifest?'':'<br>'+tr('Sin ficha kasaii.json: se muestran solo los datos del catálogo.')}</div></div></div>`}
+async function storeInstall(ids){
+  const rows=ids.map(id=>sto.rows.find(r=>r.id===id)).filter(Boolean);if(!rows.length)return;
+  const lines=rows.map(r=>'• '+r.name+' '+(r.ref||'')+(r.size?' ('+r.size+')':''));
+  const keys=rows.filter(r=>(r.programs||[]).some(p=>!p.bundled&&!p.optional)).map(r=>r.name);
+  if(!confirm(tr('¿Instalar?')+'\n\n'+lines.join('\n')+'\n\n'+tr('Cada servidor se descarga de su repositorio y se ejecuta su instalador en este equipo.')+(keys.length?'\n\n🔑 '+tr('{l} necesita además programas del sistema; KASAII te avisará para instalarlos.',{l:keys.join(', ')}):'')))return;
+  try{await admPost('catalog/install_many',{ids:rows.map(r=>r.id)});sto.queue.clear();storeRender()}catch(e){admErr(e)}}
+
+/* ───────── Agente revisor: debate por turnos con burbujas ───────── */
+const dbt={recipes:[],plan:null};
+function dbtOn(){return $('dbt-toggle').checked&&!!val('dbt-recipe')}
+function dbtSave(){try{localStorage.setItem('kasaii-debate',JSON.stringify({on:$('dbt-toggle').checked,recipe:val('dbt-recipe')}))}catch(e){}}
+async function dbtInit(){
+  try{dbt.recipes=(await api('/api/admin/debate/recipes')).recipes||[]}catch(e){$('dbt-toggle').closest('.dbt-tools').style.display='none';return}
+  if(!dbt.recipes.length){$('dbt-toggle').closest('.dbt-tools').style.display='none';return}
+  $('dbt-recipe').innerHTML=dbt.recipes.map(r=>`<option value="${esc(r.id)}" title="${esc(r.description)}">${esc(r.name)}</option>`).join('');
+  let c={};try{c=JSON.parse(localStorage.getItem('kasaii-debate')||'{}')}catch(e){}
+  if(c.recipe&&dbt.recipes.some(r=>r.id===c.recipe))$('dbt-recipe').value=c.recipe;
+  $('dbt-toggle').checked=!!c.on;$('dbt-recipe').style.display=c.on?'':'none'}
+function dbtToggle(){const on=$('dbt-toggle').checked;$('dbt-recipe').style.display=on?'':'none';dbtSave();if(on)dbtCheck()}
+async function dbtCheck(){let p;try{p=await api('/api/admin/debate/plan?id='+encodeURIComponent(val('dbt-recipe')))}catch(e){admErr(e);return}
+  dbt.plan=p;if(!p.ready)dbtModal(p);else $('status-text').textContent=p.mode==='swap'?tr('Agente revisor listo: los modelos se turnarán en memoria (cada cambio tarda unos segundos).'):tr('Agente revisor listo.')}
+function dbtClose(){$('k-debate').classList.remove('open')}
+function dbtModal(p){
+  const a=p.roles.author||{},r=p.roles.reviewer||{},rec=p.recipe;
+  const miss=p.missing.map(m=>{const o=[];
+    if(m.error)return `<div class="dbt-line">⚠ ${esc(m.error)}</div>`;
+    if(!m.present)o.push(tr('{m} aún no está descargado ({s}).',{m:esc(m.label),s:esc(m.size||'')}));
+    if(m.engine_ok===false)o.push(tr('El motor es antiguo (b{have}): se actualizará antes a la última versión (necesita b{need} o posterior).',{have:m.engine_build,need:m.min_engine}));
+    if(m.ram_gb)o.push((m.ram_ok===false?'⚠ ':'')+tr('Necesita unos {g} GB de RAM; este equipo tiene {t} GB.',{g:m.ram_gb,t:m.ram_total_gb??'?'})+(m.ram_ok===false?' '+tr('Irá muy lento o no funcionará.'):''));
+    return o.map(x=>`<div class="dbt-line">${x}</div>`).join('')}).join('');
+  const dl=p.missing.filter(m=>m.model_id&&!m.error);
+  $('k-debate-sheet').innerHTML=`<button type="button" class="btn sm k-x" onclick="dbtClose()">✕</button><h2>🥊 ${esc(rec.name)}</h2><div class="sub">${esc(rec.description)}</div>
+    <div class="dbt-line">${esc(a.emoji||'')} <span><strong>${esc(a.name||'')}</strong>: ${esc(a.model_label||'')}</span></div>
+    <div class="dbt-line">${esc(r.emoji||'')} <span><strong>${esc(r.name||'')}</strong>: ${esc(r.model_label||'')}${r.experimental?' <span class="badge setup">'+tr('🧪 experimental')+'</span>':''}</span></div>
+    <h4>${tr('Antes de empezar')}</h4>${miss}
+    <div class="dbt-line tb-hint">${p.mode==='both'?tr('Los dos modelos caben a la vez en la memoria de este equipo.'):tr('Los dos modelos no caben a la vez: se turnarán en memoria (cada cambio tarda unos segundos).')}</div>
+    <div class="tb-row" style="margin-top:12px">${dl.length?`<button type="button" class="btn primary" onclick="dbtPrepare(${ja(dl[0].model_id)})">${tr('⬇ Preparar el agente')}</button>`:''}
+      <button type="button" class="btn" onclick="dbtClose();$('dbt-toggle').checked=false;dbtToggle()">${tr('Ahora no')}</button></div>`;
+  $('k-debate').classList.add('open')}
+async function dbtPrepare(id){
+  try{await admPost('model/prepare',{id});dbtClose();$('status-text').textContent=tr('Preparando el agente revisor: mira el progreso arriba.')}catch(e){admErr(e)}}
+async function runDebate(){
+  state.busy=true;document.body.classList.add('busy');setSendMode(true);
+  const hist=chatHist(),box=$('messages'),did=Date.now().toString(36);
+  let roles={},cur=null,rounds=0,el=null,sched=false;
+  const ctrl=new AbortController();state.abort=ctrl;$('status-text').textContent=tr('Debatiendo…');
+  const paint=()=>{if(sched||!cur)return;sched=true;requestAnimationFrame(()=>{sched=false;if(!el)return;
+    const nb=box.scrollHeight-box.scrollTop-box.clientHeight<80;paintAssistant(el,cur);if(nb)box.scrollTop=box.scrollHeight})};
+  const newTurn=(role,round)=>{if(cur)cur._live=false;
+    cur={role:'assistant',agent:role,round,rounds,debate:did,content:'',thinking:'',tool_trace:[],_live:true,ainfo:roles[role]||{}};
+    state.messages.push(cur);renderMessages();el=box.lastElementChild;scheduleSave()};
+  const onEv=ev=>{
+    if(ev.type==='debate_start'){roles=ev.roles||{};rounds=ev.recipe.rounds;return}
+    if(ev.type==='debate_missing'){dbtModal(ev.plan);return}
+    if(ev.type==='turn'){newTurn(ev.role,ev.round);return}
+    if(ev.type==='debate_end'){if(cur){cur.debateEnd={approved:ev.approved,rounds:ev.rounds};paint()}return}
+    if(!cur){if(ev.type==='error'){newTurn('author',0);cur.error=ev.message;paint()}return}
+    switch(ev.type){
+      case 'loading':cur.wake=ev.text;break;
+      case 'round':if(ev.n>0){if(cur.content)cur.content+='\n\n';if(cur.thinking)cur.thinking+='\n\n'}break;
+      case 'thinking':cur.wake=null;cur.thinking+=ev.text;break;
+      case 'content':cur.wake=null;cur.content+=ev.text;break;
+      case 'tool_start':cur.wake=null;cur.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null});break;
+      case 'tool_result':{const t=cur.tool_trace.find(x=>x.id===ev.id);if(t)t.result=ev.result;break}
+      case 'stats':cur.stats=ev.stats;break;
+      case 'notice':cur.notice=ev.text;break;
+      case 'verdict':cur.verdict=ev.value;break;
+      case 'error':cur.error=ev.message;break}
+    paint()};
+  try{
+    const tv=parseFloat(val('temp'));
+    const res=await fetch('/api/debate',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
+      body:JSON.stringify({messages:hist,num_ctx:ctxValue(),recipe:val('dbt-recipe'),
+        enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),temperature:Number.isNaN(tv)?0.6:tv,
+        web:{enabled:$('web-toggle').checked,engine:val('web-engine').trim(),n:parseInt(val('web-n'))||3}})});
+    if(!res.ok){const d=await res.json().catch(()=>({}));throw new Error(d.error||res.statusText)}
+    const rd=res.body.getReader(),dec=new TextDecoder();let buf='';
+    for(;;){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;
+      while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(line){try{onEv(JSON.parse(line))}catch(e){console.error(e)}}}}
+  }catch(err){if(cur){if(err.name==='AbortError')cur.stopped=true;else cur.error=err.message}else if(err.name!=='AbortError')$('status-text').innerHTML='<span class="err">'+esc(err.message)+'</span>'}
+  if(cur){cur._live=false;cur.wake=null}
+  // solo la última respuesta del autor sigue en el historial que se manda al modelo
+  const authors=state.messages.filter(m=>m.debate===did&&m.agent==='author');authors.slice(0,-1).forEach(m=>m.superseded=true);
+  state.messages=state.messages.filter(m=>!(m.debate===did&&!m.content&&!m.thinking&&!(m.tool_trace||[]).length&&!m.error&&!m.debateEnd));
+  state.busy=false;state.abort=null;document.body.classList.remove('busy');setSendMode(false);
+  if(!cur||!cur.error)$('status-text').textContent=cur&&cur.stopped?tr('Detenido'):tr('Listo');
+  renderMessages();saveChatNow();admLoad().catch(()=>{})}
+loadCfg();setTheme(document.documentElement.dataset.theme||'dark');dbtInit();
 loadMeta().catch(console.error);loadMcp().catch(console.error);appsLoad().catch(()=>{});
 setInterval(()=>{if(!document.hidden){appsLoad().catch(()=>{});loadMcp().catch(()=>{})}},10000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){appsLoad().catch(()=>{});loadMcp().catch(()=>{})}});
@@ -2063,9 +2468,6 @@ body.busy .ibtn[data-a=edit]{display:none}
 #chatcol{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
 #mappane{display:none;flex:0 0 45%;min-width:0;flex-direction:column;border-left:1px solid var(--border);background:var(--bg2)}
 #cbody.map-open #mappane{display:flex}
-.mp-head{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:12px}
-.mp-head input[type=search]{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 8px;font:inherit}
-.mp-ctx{color:var(--muted);white-space:nowrap}
 #mp-msg:not(:empty){padding:8px 12px;border-bottom:1px solid var(--border)}
 #mp-frame{flex:1;border:0;width:100%;background:var(--frame-bg)}
 @media(max-width:900px){#cbody{flex-direction:column}#mappane{flex:0 0 45%;border-left:0;border-top:1px solid var(--border)}}
@@ -2161,6 +2563,23 @@ class Handler(BaseHTTPRequestHandler):
                 "lang": lang_info()}); return
         if path == "/api/apps":
             self._json(200, {"apps": mcp_apps(), "boot": BOOT_ID}); return
+        if path == "/api/admin/store/asset":
+            mod = admin_api()
+            if mod is None:
+                self._json(503, {"error": _admin_err}); return
+            try:
+                data, ctype = mod.store_asset(parse_qs(parsed.query))
+            except Exception as e:
+                self._json(404, {"error": str(e)}); return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=86400")
+            # una imagen SVG de internet no debe poder ejecutar nada si se abre directamente
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data); return
         if path.startswith("/api/admin"):
             mod = admin_api()
             if mod is None:
@@ -2240,7 +2659,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as e:
                 self._json(500, {"error": str(e)}); return
             self._json(200, {"ok": True, "language": lang_info()}); return
-        if path != "/api/chat":
+        if path not in ("/api/chat", "/api/debate"):
             self._json(404, {"error": "not found"}); return
         try:
             payload = json.loads(raw.decode() or "{}")
@@ -2286,7 +2705,14 @@ class Handler(BaseHTTPRequestHandler):
                             self._emit({"type": "done"}); return
                 except ConnectionError:
                     return
-            gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx)
+            if path == "/api/debate":
+                task = clean[-1]["content"] if clean[-1]["role"] == "user" else ""
+                if not task:
+                    self._emit({"type": "error", "message": "task required"}); self._emit({"type": "done"}); return
+                gen = debate_stream(task, str(payload.get("recipe") or "autor-revisor"), enabled, web, temperature,
+                                    max_tokens, num_ctx=num_ctx, context=clean[:-1][-6:])
+            else:
+                gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx)
             try:
                 for ev in gen:
                     self._emit(ev)
