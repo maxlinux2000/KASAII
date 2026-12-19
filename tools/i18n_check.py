@@ -4,8 +4,8 @@
 Extrae los textos traducibles del código (el texto en español es la clave):
   - webui/app.py: tr('…') y tn(n,'…','…') en JavaScript, _t("…") en Python, y los textos y atributos
     (title, placeholder, aria-label, alt) del HTML fijo, más los bloques data-i18n-html.
-  - maple_ai/*.py: _("…").
-y los compara con webui/i18n/<idioma>.json y maple_ai/i18n/<idioma>.json.
+  - kasaii/*.py: _("…").
+y los compara con webui/i18n/<idioma>.json y kasaii/i18n/<idioma>.json.
 
   python3 tools/i18n_check.py            informe: qué falta y qué sobra en cada idioma
   python3 tools/i18n_check.py --write    añade las claves que faltan (con valor "") y quita las que sobran
@@ -132,7 +132,7 @@ def webui_keys() -> set[str]:
 
 def core_keys() -> set[str]:
     keys = set()
-    for f in sorted((ROOT / "maple_ai").glob("*.py")):
+    for f in sorted((ROOT / "kasaii").glob("*.py")):
         keys |= py_keys(f.read_text(encoding="utf-8"), ("_", "N_"))
     return keys
 
@@ -177,7 +177,7 @@ def main() -> int:
             print(k)
         return 0
     missing = check("WebUI", w, ROOT / "webui" / "i18n", write)
-    missing += check("Programa (servidor y terminal)", c, ROOT / "maple_ai" / "i18n", write)
+    missing += check("Programa (servidor y terminal)", c, ROOT / "kasaii" / "i18n", write)
     print("\nTodo traducido." if not missing else f"\nFaltan {missing} traducciones.")
     return 1 if missing else 0
 

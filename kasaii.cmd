@@ -15,12 +15,12 @@ if not defined PY python -c "import sys; sys.exit(0 if sys.version_info >= (3, 1
 if not defined PY goto nopython
 
 if "%~1"=="" goto openui
-%PY% -m maple_ai %*
+%PY% -m kasaii %*
 exit /b %ERRORLEVEL%
 
 :openui
 rem Arranca la WebUI en segundo plano y abre el navegador; si algo falla, la ventana espera
-%PY% -m maple_ai open
+%PY% -m kasaii open
 if errorlevel 1 pause
 exit /b 0
 

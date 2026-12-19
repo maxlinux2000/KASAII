@@ -30,7 +30,7 @@ from typing import Optional
 from .i18n import _
 from . import download, engine, i18n, mcpctl, versioning
 from .config import IS_LINUX, IS_MAC, IS_WINDOWS, PKG_DIR, Paths, load_config
-from .util import MapleError, Reporter, check_run
+from .util import KasaiiError, Reporter, check_run
 
 SCHEMA = 1
 BUNDLED = PKG_DIR / "catalog.json"
@@ -72,11 +72,11 @@ def load(paths: Paths, cfg: dict, refresh: bool = False) -> dict:
         try:
             data = download.fetch_json(url, timeout=20)
             if not _valid(data):
-                raise MapleError(_("el catálogo no tiene el formato esperado"))
+                raise KasaiiError(_("el catálogo no tiene el formato esperado"))
             paths.run.mkdir(parents=True, exist_ok=True)
             cached = {"fetched_at": time.time(), "url": url, "data": data}
             _cache(paths).write_text(json.dumps(cached, ensure_ascii=False), encoding="utf-8")
-        except MapleError as e:
+        except KasaiiError as e:
             error = str(e)
     try:
         bundled = json.loads(BUNDLED.read_text(encoding="utf-8"))
@@ -104,13 +104,13 @@ def _entry(cat: dict, sid: str) -> dict:
     for e in cat["servers"]:
         if e.get("id") == sid:
             return e
-    raise MapleError(_('El catálogo no tiene ningún servidor «{sid}».', sid=sid))
+    raise KasaiiError(_('El catálogo no tiene ningún servidor «{sid}».', sid=sid))
 
 
 def _target(paths: Paths, e: dict) -> Path:
     folder = str(e.get("folder") or e.get("id"))
     if not folder.replace("-", "").replace("_", "").isalnum():
-        raise MapleError(_('Carpeta no válida en el catálogo: {folder}', folder=folder))
+        raise KasaiiError(_('Carpeta no válida en el catálogo: {folder}', folder=folder))
     return paths.base / "MCP" / folder
 
 
@@ -135,7 +135,7 @@ def status(paths: Paths, cfg: dict, cat: Optional[dict] = None) -> dict:
             continue
         try:
             folder = _target(paths, e).name
-        except MapleError:
+        except KasaiiError:
             continue
         inst = installed_info(paths, e)
         m = mcp.get(folder) or {}
@@ -185,9 +185,9 @@ def _source_zip(e: dict) -> str:
         return e["zip"]
     gh = versioning.parse_github(e.get("repo") or "")
     if not gh:
-        raise MapleError(_('{get}: el repositorio no es de GitHub y no hay «zip» en el catálogo.', get=e.get('name')))
+        raise KasaiiError(_('{get}: el repositorio no es de GitHub y no hay «zip» en el catálogo.', get=e.get('name')))
     if not e.get("ref"):
-        raise MapleError(_('{get}: el catálogo no fija la versión («ref»).', get=e.get('name')))
+        raise KasaiiError(_('{get}: el catálogo no fija la versión («ref»).', get=e.get('name')))
     return f"https://api.github.com/repos/{gh[0]}/{gh[1]}/zipball/{e['ref']}"
 
 
@@ -197,7 +197,7 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
     e = _entry(cat, sid)
     name = i18n.localized(e.get("name")) or sid
     if versioning.newer(e.get("min_kasaii"), versioning.current()):
-        raise MapleError(_('{name} necesita KASAII {min_kasaii} o superior (tienes {current}). Actualiza KASAII primero.', name=name, min_kasaii=e['min_kasaii'], current=versioning.current()))
+        raise KasaiiError(_('{name} necesita KASAII {min_kasaii} o superior (tienes {current}). Actualiza KASAII primero.', name=name, min_kasaii=e['min_kasaii'], current=versioning.current()))
     target = _target(paths, e)
     folder = target.name
     rep.step(_('{name} {v}: descargando el código', name=name, v=e.get('ref') or ''))
@@ -220,7 +220,7 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
              "src": str(src), "folder": folder}
     cmd = _command(e, "install", subst)
     if not cmd:
-        raise MapleError(_('{name}: el catálogo no dice cómo instalarlo en este sistema.', name=name))
+        raise KasaiiError(_('{name}: el catálogo no dice cómo instalarlo en este sistema.', name=name))
     import os
     env = {**os.environ, "IA_DIR": str(paths.base), "KASAII": "1", "KASAII_TARGET": str(target),
            "KASAII_VERSION": versioning.current(), "PYTHONUNBUFFERED": "1", **i18n.env_for_mcp(),
@@ -231,13 +231,17 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
 
     launcher, _env = mcpctl._launcher(target)
     if not target.is_dir() or not launcher:
-        raise MapleError(_('El instalador de {name} terminó, pero en {target} no hay lanzador (start-*.sh / start-*.bat / kasaii-launch.json). Revisa el registro.', name=name, target=target))
+        raise KasaiiError(_('El instalador de {name} terminó, pero en {target} no hay lanzador (start-*.sh / start-*.bat / kasaii-launch.json). Revisa el registro.', name=name, target=target))
+    man = None
     try:   # copia de su ficha de la tienda (requisitos, programas externos…), para no depender de la red
         man = json.loads((src / "kasaii.json").read_text(encoding="utf-8-sig"))
         if isinstance(man, dict):
             (target / ".kasaii-manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     except (OSError, ValueError):
-        pass
+        man = None
+    if isinstance(man, dict):      # descargas grandes que declara (modelos…): antes de arrancarlo, con barra
+        from . import srvdownloads
+        srvdownloads.fetch_all(paths, man, target, rep)
     (target / MARKER).write_text(json.dumps({"id": sid, "ref": e.get("ref"), "repo": e.get("repo"),
                                              "installed_at": time.strftime("%Y-%m-%d %H:%M"),
                                              "kasaii": versioning.current()}, indent=1), encoding="utf-8")
@@ -249,7 +253,7 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
     if was_running or cfg_session(load_config(paths))["start_mcp"]:
         try:
             mcpctl.start(paths, folder, rep)
-        except MapleError as err:
+        except KasaiiError as err:
             rep.warn(str(err).splitlines()[0])
     if (target / "mcp.json").exists():
         try:
@@ -264,7 +268,7 @@ def uninstall(paths: Paths, cfg: dict, sid: str, rep: Reporter, delete_data: boo
     e = _entry(cat, sid)
     target = _target(paths, e)
     if not target.exists():
-        raise MapleError(_('{v} no está instalado.', v=e.get('name') or sid))
+        raise KasaiiError(_('{v} no está instalado.', v=e.get('name') or sid))
     mcpctl.stop(paths, target.name, rep)
     import os
     cmd = _command(e, "uninstall", {"python": sys.executable, "target": str(target), "ia_dir": str(paths.base),

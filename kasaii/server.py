@@ -17,7 +17,7 @@ from typing import Optional
 from .i18n import _
 from . import engine, models, service
 from .config import IS_WINDOWS, Paths, Settings, settings
-from .util import MapleError, Reporter, capture, kill_pid, pid_alive, process_cmdline
+from .util import KasaiiError, Reporter, capture, kill_pid, pid_alive, port_owner, process_cmdline, process_cmdline_full
 
 
 @lru_cache(maxsize=8)
@@ -66,10 +66,10 @@ def resolve(paths: Paths, cfg: dict, ref: Optional[models.ModelRef] = None) -> t
     s = settings(cfg)
     binary = engine.find_binary(paths, cfg, "llama-server")
     if not binary:
-        raise MapleError(_("No encuentro llama-server: instala el motor primero."))
+        raise KasaiiError(_("No encuentro llama-server: instala el motor primero."))
     ref = ref or models.active_ref(cfg, paths, s)
     if not ref.path.is_file():
-        raise MapleError(_('No encuentro el modelo {path}: descárgalo primero.', path=ref.path))
+        raise KasaiiError(_('No encuentro el modelo {path}: descárgalo primero.', path=ref.path))
     return binary, ref, models.apply_model_settings(s, cfg, ref)
 
 
@@ -149,11 +149,37 @@ def status(paths: Paths, cfg: dict) -> dict:
 
 # ----------------------------------------------------------------------------- arranque/parada
 
-def _check_free(s: Settings) -> None:
+def _is_ours(paths: Paths, cmd: str) -> bool:
+    """¿Es un llama-server lanzado por KASAII? (su ejecutable o su modelo están dentro de IA_DIR)."""
+    low = cmd.lower()
+    if "llama-server" not in low:
+        return False
+    base = str(paths.base).lower()
+    return base + os.sep in low or base + "/" in low
+
+
+def _check_free(paths: Paths, s: Settings, rep: Reporter) -> None:
+    """El puerto del motor tiene que estar libre. Si lo ocupa un motor de KASAII que quedó suelto (versión anterior,
+    actualización, PID perdido), se cierra; si es otro programa, se dice cuál."""
+    if health(s) is None and not port_in_use(s.host, s.port):
+        return
+    pid = port_owner(s.port)
+    cmd = process_cmdline_full(pid) if pid else ""
+    if pid and _is_ours(paths, cmd):
+        rep.log(_("En el puerto {port} quedaba un motor de KASAII suelto (PID {pid}): se cierra.", port=s.port, pid=pid))
+        kill_pid(pid)
+        for _i in range(40):
+            if not port_in_use(s.host, s.port):
+                return
+            time.sleep(0.25)
+    if pid:
+        names = [os.path.basename(t.strip('"')) for t in cmd.split()[:3]]
+        exe = next((n for n in names if "llama-server" in n.lower()), names[0] if names else "?")
+        raise KasaiiError(_("El puerto {port} del motor lo usa otro programa: {exe} (PID {pid}). Ciérralo o cambia "
+                            "el puerto del motor en ⚙️ Configuración.", port=s.port, exe=exe, pid=pid))
     if health(s) is not None:
-        raise MapleError(_('Ya hay un servidor respondiendo en {web_url}.', web_url=s.web_url))
-    if port_in_use(s.host, s.port):
-        raise MapleError(_('El puerto {port} ya está en uso por otro programa. Cambia el puerto en Ajustes.', port=s.port))
+        raise KasaiiError(_('Ya hay un servidor respondiendo en {web_url}.', web_url=s.web_url))
+    raise KasaiiError(_('El puerto {port} ya está en uso por otro programa. Cambia el puerto en Ajustes.', port=s.port))
 
 
 def start(paths: Paths, cfg: dict, rep: Reporter, extra: Optional[list[str]] = None, wait: float = 3.0,
@@ -165,7 +191,7 @@ def start(paths: Paths, cfg: dict, rep: Reporter, extra: Optional[list[str]] = N
     models.check_engine(ref, paths, cfg, rep)
     if port:
         s = dataclasses.replace(s, port=port, alias_override=None)
-    _check_free(s)
+    _check_free(paths, s, rep)
     paths.ensure()
     args = build_args(binary, ref, s, extra)
     rep.log(f"$ {binary.name} " + " ".join(args))
@@ -184,7 +210,7 @@ def start(paths: Paths, cfg: dict, rep: Reporter, extra: Optional[list[str]] = N
     pidfile.write_text(str(p.pid))
     time.sleep(wait)
     if p.poll() is not None:
-        raise MapleError(_("llama-server se cerró al arrancar. Últimas líneas del registro:") + "\n" + tail_log(paths, log=log_path))
+        raise KasaiiError(_("llama-server se cerró al arrancar. Últimas líneas del registro:") + "\n" + tail_log(paths, log=log_path))
     rep.log(_('✅ Servidor en {api_url}  (modelo: {v})', api_url=s.api_url, v=s.alias_override or ref.alias))
     rep.log(_('   Registro: {server_log}', server_log=paths.server_log))
 
@@ -237,10 +263,10 @@ def run_chat(paths: Paths, cfg: dict, extra: Optional[list[str]] = None) -> int:
     s = settings(cfg)
     binary = engine.find_binary(paths, cfg, "llama-cli")
     if not binary:
-        raise MapleError(_("No encuentro llama-cli: instala el motor primero."))
+        raise KasaiiError(_("No encuentro llama-cli: instala el motor primero."))
     ref = models.active_ref(cfg, paths, s)
     if not ref.path.is_file():
-        raise MapleError(_('No encuentro el modelo {path}: descárgalo primero.', path=ref.path))
+        raise KasaiiError(_('No encuentro el modelo {path}: descárgalo primero.', path=ref.path))
     print(f"==> {ref.label} (modo interactivo). Para salir: Ctrl+C.\n" + "-" * 66, flush=True)
     args = build_cli_args(binary, ref, s, extra)
     if not IS_WINDOWS:

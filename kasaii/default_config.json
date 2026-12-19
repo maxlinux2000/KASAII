@@ -1,5 +1,5 @@
 {
-  "_comment": "Configuración de Maple AI. La copia editable vive en $IA_DIR/maple_config.json (se crea sola). Las variables de entorno (PORT, THREADS, TEMP, ...) tienen prioridad.",
+  "_comment": "Configuración de Maple AI. La copia editable vive en $IA_DIR/kasaii_config.json (se crea sola). Las variables de entorno (PORT, THREADS, TEMP, ...) tienen prioridad.",
   "active_model": "maple",
   "kasaii": {
     "language": "auto",
@@ -61,7 +61,7 @@
       "source_repo": "Solo para method=source: upstream (ggml-org) o deepgrove (fork).",
       "ref": "Solo para method=source: SHA completo, etiqueta o rama.",
       "release_tag": "Solo para method=prebuilt: p. ej. b7400. null = última versión.",
-      "bin_dir": "Carpeta con llama-server ya instalado (útil para un AppImage). También MAPLE_ENGINE_DIR."
+      "bin_dir": "Carpeta con llama-server ya instalado (útil para un AppImage). También KASAII_ENGINE_DIR."
     }
   },
   "server": {

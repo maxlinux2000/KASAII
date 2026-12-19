@@ -1,9 +1,9 @@
 """Localización de KASAII: español (idioma del código), inglés, francés e italiano.
 
-- El idioma se elige en «kasaii.language» de maple_config.json: "auto" (por defecto) o es | en | fr | it.
+- El idioma se elige en «kasaii.language» de kasaii_config.json: "auto" (por defecto) o es | en | fr | it.
 - "auto" = idioma del sistema; si no es uno de los cuatro (alemán, sueco…), inglés.
 - Los textos se escriben en español en el código y se traducen con _(): el texto español es la clave
-  de los diccionarios maple_ai/i18n/<idioma>.json. Si falta una traducción, sale en español.
+  de los diccionarios kasaii/i18n/<idioma>.json. Si falta una traducción, sale en español.
 - KASAII pasa el idioma a los servidores MCP en la variable KASAII_LANG (ver docs/localizacion.md).
 
 Solo biblioteca estándar; el diccionario de un idioma se carga una vez y ocupa unas decenas de KB.

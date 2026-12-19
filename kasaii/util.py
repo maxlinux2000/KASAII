@@ -18,11 +18,11 @@ from .config import IS_LINUX, IS_MAC, IS_WINDOWS
 NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 
 
-class MapleError(Exception):
+class KasaiiError(Exception):
     """Error esperado que se muestra al usuario sin traza."""
 
 
-class Cancelled(MapleError):
+class Cancelled(KasaiiError):
     pass
 
 
@@ -88,6 +88,54 @@ def ram_total_bytes() -> Optional[int]:
     return None
 
 
+class Rate:
+    """Velocidad y tiempo restante de una descarga: media de los últimos ~8 s (no se dispara con un pico)."""
+
+    WINDOW = 8.0
+
+    def __init__(self) -> None:
+        self.key = None
+        self.samples: list[tuple[float, int]] = []
+
+    def update(self, done: int, total: Optional[int], key: str = "") -> tuple[Optional[float], Optional[float]]:
+        import time
+        now = time.monotonic()
+        if key != self.key or (self.samples and done < self.samples[-1][1]):
+            self.key, self.samples = key, []                  # otro fichero, o la descarga empezó de nuevo
+        self.samples.append((now, done))
+        while len(self.samples) > 2 and now - self.samples[0][0] > self.WINDOW:
+            self.samples.pop(0)
+        t0, d0 = self.samples[0]
+        if now - t0 < 1.0:
+            return None, None
+        speed = (done - d0) / (now - t0)
+        if speed <= 0:
+            return 0.0, None
+        return speed, ((total - done) / speed if total and total > done else None)
+
+
+def human_eta(sec: Optional[float]) -> str:
+    """«quedan 3 min», «quedan 1 h 20 min»… («» si no se sabe)."""
+    from .i18n import _
+    if sec is None:
+        return ""
+    s = int(sec)
+    if s < 60:
+        return _("menos de 1 min")
+    m = (s + 30) // 60
+    if m < 60:
+        return _("quedan {m} min", m=m)
+    return _("quedan {h} h {m} min", h=m // 60, m=m % 60)
+
+
+def progress_text(done: int, total: Optional[int], speed: Optional[float], eta: Optional[float]) -> str:
+    txt = f"{human_size(done)} / {human_size(total)}" if total else human_size(done)
+    if speed:
+        txt += f" · {human_size(speed)}/s"
+    e = human_eta(eta)
+    return f"{txt} · {e}" if e else txt
+
+
 def human_size(n: Optional[float]) -> str:
     if n is None:
         return "?"
@@ -109,7 +157,7 @@ def run(cmd: Sequence, rep: Reporter, cwd: Optional[Path] = None, env: Optional[
                              stdin=subprocess.DEVNULL, text=True, errors="replace", bufsize=1,
                              creationflags=NO_WINDOW)
     except FileNotFoundError:
-        raise MapleError(_("No se encuentra el programa '{v}'.", v=cmd[0]))
+        raise KasaiiError(_("No se encuentra el programa '{v}'.", v=cmd[0]))
     assert p.stdout is not None
     try:
         for line in p.stdout:
@@ -127,7 +175,7 @@ def run(cmd: Sequence, rep: Reporter, cwd: Optional[Path] = None, env: Optional[
 def check_run(cmd: Sequence, rep: Reporter, **kw) -> None:
     rc = run(cmd, rep, **kw)
     if rc != 0:
-        raise MapleError(_("Falló '{name}' (código {rc}). Revisa el registro.", name=Path(str(cmd[0])).name, rc=rc))
+        raise KasaiiError(_("Falló '{name}' (código {rc}). Revisa el registro.", name=Path(str(cmd[0])).name, rc=rc))
 
 
 def capture(cmd: Sequence, timeout: float = 30) -> tuple[int, str]:
@@ -150,14 +198,14 @@ def is_root() -> bool:
 
 
 def privileged(cmd: Sequence[str], gui: bool) -> list[str]:
-    """Antepone sudo/pkexec según el contexto. Lanza MapleError si no es posible."""
+    """Antepone sudo/pkexec según el contexto. Lanza KasaiiError si no es posible."""
     if is_root():
         return list(cmd)
     if gui and which("pkexec"):
         return ["pkexec", *cmd]
     if which("sudo") and sys.stdin and sys.stdin.isatty():
         return ["sudo", *cmd]
-    raise MapleError("Hacen falta permisos de administrador y no hay pkexec ni terminal para sudo.\n"
+    raise KasaiiError("Hacen falta permisos de administrador y no hay pkexec ni terminal para sudo.\n"
                      "Ejecuta en una terminal:  sudo " + " ".join(cmd))
 
 
@@ -202,6 +250,95 @@ def process_cmdline(pid: int) -> str:
     if IS_WINDOWS:
         return capture(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"])[1]
     return ""
+
+
+def process_cmdline_full(pid: int) -> str:
+    """Línea de órdenes completa, con rutas (en Windows tasklist solo da el nombre del ejecutable)."""
+    if IS_WINDOWS:
+        rc, out = capture(["powershell", "-NoProfile", "-Command",
+                           f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"], timeout=20)
+        return out.strip() if rc == 0 else ""
+    return process_cmdline(pid)
+
+
+def list_processes() -> list[tuple[int, str, str]]:
+    """(pid, línea de órdenes, carpeta de trabajo o «») de los procesos de este usuario que se pueden leer."""
+    out: list[tuple[int, str, str]] = []
+    try:
+        if IS_LINUX:
+            for d in Path("/proc").iterdir():
+                if not d.name.isdigit():
+                    continue
+                try:
+                    cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                    try:
+                        cwd = os.readlink(d / "cwd")
+                        # con terminal (tty_nr ≠ 0) es algo interactivo del usuario: su carpeta no cuenta
+                        if (d / "stat").read_text().rsplit(")", 1)[1].split()[4] != "0":
+                            cwd = ""
+                    except (OSError, IndexError):
+                        cwd = ""
+                    if cmd:
+                        out.append((int(d.name), cmd, cwd))
+                except OSError:
+                    continue
+        elif IS_MAC:
+            rc, txt = capture(["ps", "-axww", "-o", "pid=,command="], timeout=20)
+            for ln in txt.splitlines() if rc == 0 else []:
+                pid, _sep, cmd = ln.strip().partition(" ")
+                if pid.isdigit():
+                    out.append((int(pid), cmd.strip(), ""))
+        elif IS_WINDOWS:
+            rc, txt = capture(["powershell", "-NoProfile", "-Command",
+                               "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
+                              timeout=40)
+            for ln in txt.splitlines() if rc == 0 else []:
+                pid, _sep, cmd = ln.partition("\t")
+                if pid.strip().isdigit() and cmd.strip():
+                    out.append((int(pid), cmd.strip(), ""))
+    except OSError:
+        pass
+    return out
+
+
+def port_owner(port: int) -> Optional[int]:
+    """PID del proceso que escucha en un puerto TCP local (None si no se sabe o no es nuestro usuario)."""
+    try:
+        if IS_LINUX:
+            inodes = set()
+            for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+                try:
+                    lines = Path(table).read_text(encoding="ascii").splitlines()[1:]
+                except OSError:
+                    continue
+                for ln in lines:
+                    f = ln.split()
+                    if len(f) > 9 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:   # 0A = LISTEN
+                        inodes.add(f"socket:[{f[9]}]")
+            if not inodes:
+                return None
+            for d in Path("/proc").iterdir():
+                if not d.name.isdigit():
+                    continue
+                try:
+                    for fd in (d / "fd").iterdir():
+                        if os.readlink(fd) in inodes:
+                            return int(d.name)
+                except OSError:
+                    continue
+            return None
+        if IS_MAC:
+            rc, out = capture(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], timeout=15)
+            return int(out.split()[0]) if rc == 0 and out.split() else None
+        if IS_WINDOWS:
+            rc, out = capture(["netstat", "-ano", "-p", "TCP"], timeout=20)
+            for ln in out.splitlines():
+                f = ln.split()
+                if len(f) >= 5 and f[3].upper() == "LISTENING" and f[1].rsplit(":", 1)[-1] == str(port):
+                    return int(f[4])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
 
 
 def kill_pid(pid: int, timeout: float = 15, tree: bool = False) -> None:

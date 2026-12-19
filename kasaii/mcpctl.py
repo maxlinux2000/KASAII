@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from .i18n import _
 from .config import IS_WINDOWS, Paths
-from .util import MapleError, Reporter, kill_pid, pid_alive
+from .util import KasaiiError, Reporter, kill_pid, pid_alive
 
 LAUNCH_FILE = "kasaii-launch.json"
 
@@ -110,7 +110,7 @@ def get(paths: Paths, key: str) -> McpServer:
     for s in discover(paths):
         if s.key == key:
             return s
-    raise MapleError(_('No hay ningún servidor MCP en {v}', v=_root(paths) / key))
+    raise KasaiiError(_('No hay ningún servidor MCP en {v}', v=_root(paths) / key))
 
 
 def is_up(srv: McpServer, timeout: float = 0.5) -> bool:
@@ -160,7 +160,7 @@ def start(paths: Paths, key: str, rep: Reporter, wait: float = 25.0) -> None:
         rep.log(_('MCP {display_name}: ya responde en {url}', display_name=srv.display_name, url=srv.url))
         return
     if not srv.launcher:
-        raise MapleError(_('MCP {display_name}: no sé cómo arrancarlo (no hay start-*.{v} ni {launch_file} en {folder}).', display_name=srv.display_name, v='bat' if IS_WINDOWS else 'sh', launch_file=LAUNCH_FILE, folder=srv.folder))
+        raise KasaiiError(_('MCP {display_name}: no sé cómo arrancarlo (no hay start-*.{v} ni {launch_file} en {folder}).', display_name=srv.display_name, v='bat' if IS_WINDOWS else 'sh', launch_file=LAUNCH_FILE, folder=srv.folder))
     paths.ensure()
     before = (srv.folder / "mcp.json").stat().st_mtime if (srv.folder / "mcp.json").exists() else 0
     log = open(_log(paths, key), "ab")
@@ -182,7 +182,7 @@ def start(paths: Paths, key: str, rep: Reporter, wait: float = 25.0) -> None:
         if p.poll() is not None:
             _pidfile(paths, key).unlink(missing_ok=True)
             tail = _tail(_log(paths, key))
-            raise MapleError(_('MCP {display_name} se cerró al arrancar. Registro:\n{tail}', display_name=srv.display_name, tail=tail))
+            raise KasaiiError(_('MCP {display_name} se cerró al arrancar. Registro:\n{tail}', display_name=srv.display_name, tail=tail))
         cfg = srv.folder / "mcp.json"
         if cfg.exists() and cfg.stat().st_mtime >= before:  # el servidor reescribe mcp.json con su puerto
             cur = get(paths, key)
@@ -192,7 +192,7 @@ def start(paths: Paths, key: str, rep: Reporter, wait: float = 25.0) -> None:
                 if p.poll() is not None:
                     _pidfile(paths, key).unlink(missing_ok=True)
                     tail = _tail(_log(paths, key))
-                    raise MapleError(_('MCP {display_name} se cerró al arrancar. Registro:\n{tail}', display_name=srv.display_name, tail=tail))
+                    raise KasaiiError(_('MCP {display_name} se cerró al arrancar. Registro:\n{tail}', display_name=srv.display_name, tail=tail))
                 rep.log(_('✅ MCP {display_name} en {url}', display_name=cur.display_name, url=cur.url))
                 return
     rep.warn(_('MCP {display_name}: sigue arrancando tras {wait} s (registro: {log})', display_name=srv.display_name, wait=format(wait, '.0f'), log=_log(paths, key)))
@@ -216,7 +216,7 @@ def start_all(paths: Paths, rep: Reporter) -> list[str]:
             continue
         try:
             start(paths, s.key, rep)
-        except MapleError as e:
+        except KasaiiError as e:
             rep.warn(str(e).splitlines()[0])
             errors.append(s.key)
     return errors

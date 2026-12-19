@@ -25,6 +25,7 @@ Los servidores MCP se siguen desarrollando e instalando por separado: KASAII no 
 - [ ] Todo lo que ve el usuario está en español, inglés, francés e italiano (ver «Reglas de los cuatro idiomas»).
 - [ ] Tiene README en los cuatro idiomas, enlazados entre sí con la barra de banderas.
 - [ ] Se publica con licencia GPL-3.0-or-later, con su fichero `LICENSE`.
+- [ ] Los modelos y ficheros grandes se declaran en `downloads` de `kasaii.json` (con `size` y `sha256`) y no los descarga el instalador cuando lo lanza KASAII.
 
 ## Estructura de la carpeta
 
@@ -198,7 +199,7 @@ Un servidor que necesite su propio `llama-server` (embeddings, reranking, un mod
 Por qué no basta con buscarlo en `~/IA/llama.cpp/build/bin`: en macOS y Windows (y en Linux si se eligen los binarios oficiales) KASAII instala el motor en `~/IA/engine/<versión>/`. Además, al actualizar el motor **borra la versión anterior**, así que una ruta guardada durante la instalación deja de existir.
 
 - [ ] La ruta se resuelve **en cada arranque**, no se guarda al instalar. Si el instalador necesita comprobar que existe (por ejemplo, para elegir la GPU), puede usar `KASAII_LLAMA_SERVER`, pero no escribirla en un fichero de configuración.
-- [ ] Orden de búsqueda: la variable propia del servidor si el usuario la puso (p. ej. `LLAMA_SERVER`), luego `KASAII_LLAMA_SERVER`, y como respaldo sin KASAII: `MAPLE_ENGINE_DIR`, el campo `bin_dir` de `$IA_DIR/engine/current.json`, `$IA_DIR/llama.cpp/build/bin` y el PATH.
+- [ ] Orden de búsqueda: la variable propia del servidor si el usuario la puso (p. ej. `LLAMA_SERVER`), luego `KASAII_LLAMA_SERVER`, y como respaldo sin KASAII: `KASAII_ENGINE_DIR` (o el antiguo `MAPLE_ENGINE_DIR`), el campo `bin_dir` de `$IA_DIR/engine/current.json`, `$IA_DIR/llama.cpp/build/bin` y el PATH.
 - [ ] Si no hay `llama-server`, el servidor no falla en silencio: funciona en modo reducido y lo indica con `setup_url` («Falta el motor o el modelo de búsqueda semántica») hasta que se resuelva.
 - [ ] Los `llama-server` hijos eligen un **puerto libre** al arrancar, como el propio servidor, y escuchan solo en `127.0.0.1`. Nunca puertos fijos: si el puerto está ocupado por otro programa, el servidor acabaría enviándole sus peticiones.
 - [ ] Se lanzan como hijos del servidor (ver Procesos auxiliares), así mueren con él.
@@ -213,7 +214,7 @@ def llama_server() -> str | None:
             return v
     ia = Path(os.environ.get("IA_DIR") or Path.home() / "IA")
     exe = "llama-server.exe" if os.name == "nt" else "llama-server"
-    dirs = [os.environ.get("MAPLE_ENGINE_DIR")]
+    dirs = [os.environ.get("KASAII_ENGINE_DIR") or os.environ.get("MAPLE_ENGINE_DIR")]
     try:
         dirs.append(json.loads((ia / "engine" / "current.json").read_text())["bin_dir"])
     except (OSError, ValueError, KeyError):
@@ -325,6 +326,38 @@ Algunos servidores necesitan un paso que se hace una sola vez, con una interfaz 
 2. KASAII pone su pestaña la primera en el panel 📚, con ⚙, y en 🧠 → Servidores MCP y en el catálogo lo marca «pendiente de configurar». La pestaña abre `setup_url` en lugar de `web_url`, con los mismos parámetros (`embed=kasaii`, `theme`).
 3. Al terminar, el servidor **quita** `setup_url` de `mcp.json` (escritura atómica). KASAII lo nota en unos segundos y vuelve a mostrar su `web_url`, o ninguna pestaña si no tiene.
 4. El servidor debe arrancar y responder aunque no esté configurado (con herramientas que expliquen que falta la configuración), para que KASAII pueda enseñar la interfaz.
+
+## Descargas grandes (downloads)
+
+Un modelo u otro fichero grande que el servidor necesita para funcionar del todo no lo descarga su instalador: se
+declara en `kasaii.json` y lo descarga KASAII. Así sale en la misma cola que la instalación, con su barra de progreso
+(velocidad, tiempo restante, reanudación) y comprobando tamaño y sha256. La tienda y el asistente de primeros pasos
+dicen antes qué se va a descargar y cuánto ocupa.
+
+```json
+"downloads": [{
+  "id": "bge-m3",
+  "label": {"es": "Modelo de búsqueda semántica (bge-m3)", "en": "Semantic search model (bge-m3)",
+            "fr": "Modèle de recherche sémantique (bge-m3)", "it": "Modello di ricerca semantica (bge-m3)"},
+  "urls": ["https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q8_0.gguf"],
+  "size": 634553856,
+  "sha256": "<64 caracteres hexadecimales>",
+  "dest": "{models}/bge-m3/bge-m3-Q8_0.gguf"
+}]
+```
+
+- `urls`: solo `https://`. Si hay varias, son espejos y se prueban en orden.
+- `dest`: empieza por `{models}/` (`$IA_DIR/Modelos`, compartida entre servidores) o por `{target}/` (la carpeta del
+  servidor). Sin `..` y sin rutas absolutas: una ruta que se salga de esas carpetas se ignora.
+- `size` (bytes) y `sha256` son opcionales, pero recomendados. Si el fichero ya está con ese tamaño, no se vuelve a
+  descargar. Si el sha256 no coincide, se borra.
+- Como mucho 8 descargas de hasta 64 GiB cada una.
+- KASAII descarga después de ejecutar el instalador y antes de arrancar el servidor: al arrancar, el servidor ya
+  encuentra el fichero.
+- Un fallo no rompe la instalación: queda un aviso y el servidor tiene que funcionar igual, con menos funciones, y
+  puede ofrecer la descarga en su página de configuración. Sin KASAII, el instalador puede seguir descargándolo él mismo.
+- Un servidor que solo necesitaba la configuración inicial para bajar un modelo, con `downloads` ya no necesita
+  `setup_url` ni `needs_setup`, y sale en el asistente de primeros pasos.
 
 ## Instalación desde el catálogo de KASAII
 

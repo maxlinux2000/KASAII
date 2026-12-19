@@ -27,7 +27,7 @@ def current() -> str:
 
 
 def of_package(pkg_dir: Path) -> Optional[str]:
-    """Versión de un maple_ai/ en disco (leída de su __init__.py, sin importarlo)."""
+    """Versión de un kasaii/ en disco (leída de su __init__.py, sin importarlo)."""
     try:
         m = re.search(r'__version__\s*=\s*["\']([^"\']+)', (pkg_dir / "__init__.py").read_text(encoding="utf-8"))
         return m.group(1) if m else None

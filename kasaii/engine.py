@@ -14,8 +14,8 @@ from typing import Optional
 
 from .i18n import _
 from . import download
-from .config import EXE, IS_LINUX, IS_MAC, IS_WINDOWS, Paths, cpu_arch, os_name
-from .util import MapleError, Reporter, capture, check_run, privileged, which
+from .config import EXE, IS_LINUX, IS_MAC, IS_WINDOWS, Paths, cpu_arch, env_compat, os_name, packaged
+from .util import KasaiiError, Reporter, capture, check_run, privileged, which
 
 UPSTREAM = "https://github.com/ggml-org/llama.cpp.git"
 DEEPGROVE = "https://github.com/deepgrove-ai/llama.cpp.git"
@@ -28,7 +28,7 @@ BINARIES = ("llama-server", "llama-cli", "llama-bench")
 
 def _candidate_dirs(paths: Paths, cfg: dict) -> list[Path]:
     dirs: list[Path] = []
-    for v in (os.environ.get("MAPLE_ENGINE_DIR"), cfg.get("engine", {}).get("bin_dir")):
+    for v in (env_compat("ENGINE_DIR"), cfg.get("engine", {}).get("bin_dir")):
         if v:
             dirs.append(Path(v).expanduser())
     cur = _read_current(paths)
@@ -148,6 +148,10 @@ def engine_info(paths: Paths, cfg: dict) -> dict:
 def default_method() -> str:
     # En Linux compilar da binarios -march=native (más rápidos) y es lo ya probado.
     # En Windows/macOS compilar exige Visual Studio / Xcode: mejor los binarios oficiales.
+    # Los paquetes (AppImage, .app, instalador de Windows) son para quien no usa la terminal: binarios oficiales
+    # siempre. Compilar queda como opción («Compilar desde el código» en el panel 🧠 o engine.method=source).
+    if packaged():
+        return "prebuilt"
     return "source" if IS_LINUX else "prebuilt"
 
 
@@ -156,7 +160,7 @@ def resolve_method(cfg: dict, method: Optional[str] = None) -> str:
     if m == "auto":
         m = default_method()
     if m not in ("prebuilt", "source"):
-        raise MapleError(_('Método de motor desconocido: {m} (usa auto, prebuilt o source)', m=m))
+        raise KasaiiError(_('Método de motor desconocido: {m} (usa auto, prebuilt o source)', m=m))
     return m
 
 
@@ -164,8 +168,17 @@ def install_engine(paths: Paths, cfg: dict, rep: Reporter, method: Optional[str]
     m = resolve_method(cfg, method)
     paths.base.mkdir(parents=True, exist_ok=True)
     if m == "prebuilt":
-        return install_prebuilt(paths, cfg, rep)
-    return install_source(paths, cfg, rep, gui=gui)
+        return install_prebuilt(paths, cfg, rep, gui=gui)
+    auto = (method or cfg.get("engine", {}).get("method") or "auto").lower() == "auto"
+    try:
+        return install_source(paths, cfg, rep, gui=gui)
+    except KasaiiError as e:
+        if not auto or cpu_arch() is None:
+            raise
+        # compilar lo eligió KASAII, no el usuario: si falla (falta algo del sistema…), plan B
+        rep.warn(_("No se pudo compilar el motor ({e}). Se instalan los binarios oficiales de llama.cpp.",
+                   e=str(e).splitlines()[0]))
+        return install_prebuilt(paths, cfg, rep, gui=gui)
 
 
 # ----------------------------------------------------------------------------- binarios oficiales
@@ -173,7 +186,7 @@ def install_engine(paths: Paths, cfg: dict, rep: Reporter, method: Optional[str]
 def _asset_regex() -> re.Pattern:
     arch = cpu_arch()
     if arch is None:
-        raise MapleError(_("Arquitectura de CPU no soportada por los binarios oficiales; usa method=source."))
+        raise KasaiiError(_("Arquitectura de CPU no soportada por los binarios oficiales; usa method=source."))
     if IS_WINDOWS:
         rx = rf"-bin-win-cpu-{arch}\.zip$"
     elif IS_MAC:
@@ -181,19 +194,91 @@ def _asset_regex() -> re.Pattern:
     elif IS_LINUX:
         rx = rf"-bin-ubuntu-{arch}\.(tar\.gz|zip)$"
     else:
-        raise MapleError(_('Sistema no soportado: {os_name}', os_name=os_name()))
+        raise KasaiiError(_('Sistema no soportado: {os_name}', os_name=os_name()))
     return re.compile(rx)
 
 
-def install_prebuilt(paths: Paths, cfg: dict, rep: Reporter) -> Path:
+_BUILD_TAG = re.compile(r"^b\d+$")
+
+
+def _assets_for(rel: dict, rx: re.Pattern) -> list:
+    return [a for a in rel.get("assets", []) if rx.search(a["name"]) and not a["name"].startswith("cudart")]
+
+
+def _find_release(tag: Optional[str], rx: re.Pattern, rep: Reporter) -> dict:
+    """Release con binarios para este sistema.
+    Desde la v1.0.0 (13-11-2026) llama.cpp publica versiones estables vX.Y.Z sin binarios: solo un nightly-tag.txt
+    con la compilación bNNNN que les corresponde, que es la que lleva los paquetes. «Latest» en GitHub es la estable."""
+    if tag and _BUILD_TAG.match(tag):
+        return download.fetch_json(f"{RELEASES_API}/tags/{tag}")
+    rel = download.fetch_json(f"{RELEASES_API}/tags/{tag}" if tag else f"{RELEASES_API}/latest")
+    if _assets_for(rel, rx):
+        return rel
+    nt = next((a for a in rel.get("assets", []) if a.get("name") == "nightly-tag.txt"), None)
+    if nt:
+        try:
+            build = download.fetch_bytes(nt["browser_download_url"], max_bytes=4096)[0].decode("utf-8", "replace").strip()
+        except KasaiiError:
+            build = ""
+        if _BUILD_TAG.match(build):
+            rep.log(_("{v} es la versión estable de llama.cpp; sus binarios están en la compilación {b}.",
+                      v=rel.get("tag_name", "?"), b=build))
+            r2 = download.fetch_json(f"{RELEASES_API}/tags/{build}")
+            if _assets_for(r2, rx):
+                return r2
+    if tag:
+        return rel                                   # versión fijada a mano: que salga el error con su nombre
+    # último recurso: la compilación bNNNN más reciente que ya tenga paquetes para este sistema
+    for r in download.fetch_json(f"{RELEASES_API}?per_page=40"):
+        if _BUILD_TAG.match(r.get("tag_name", "")) and _assets_for(r, rx):
+            return r
+    return rel
+
+
+# bibliotecas que los binarios oficiales (compilados en Ubuntu) dan por hechas y un escritorio sin compilador
+# puede no tener: nombre del .so → paquete (apt, dnf, pacman)
+_LIBS = {"libgomp.so.1": ("libgomp1", "libgomp", "gcc-libs"),
+         "libssl.so.3": ("libssl3t64 | libssl3", "openssl-libs", "openssl"),
+         "libcrypto.so.3": ("libssl3t64 | libssl3", "openssl-libs", "openssl"),
+         "libcurl.so.4": ("libcurl4t64 | libcurl4", "libcurl", "curl")}
+
+
+def _install_missing_libs(out: str, rep: Reporter, gui: bool) -> bool:
+    """Si llama-server no arranca por una biblioteca conocida que falta, la instala (con contraseña) y avisa."""
+    missing = sorted({m for m in re.findall(r"(lib[\w.+-]+\.so[\d.]*): cannot open shared object", out) if m in _LIBS})
+    if not missing:
+        return False
+    for i, mgr in enumerate(("apt-get", "dnf", "pacman")):
+        if not which(mgr):
+            continue
+        pkgs = []
+        for m in missing:
+            alts = _LIBS[m][i].split(" | ")
+            if mgr == "apt-get" and len(alts) > 1:      # Debian 13/Ubuntu 24.04 renombraron (t64): el que exista
+                alts = [a for a in alts if capture(["apt-cache", "show", a], timeout=30)[0] == 0][:1] or alts[-1:]
+            pkgs.append(alts[0])
+        rep.step(_("Al motor le faltan bibliotecas del sistema ({libs}): se instala {pkgs}.",
+                   libs=", ".join(missing), pkgs=" ".join(pkgs)))
+        cmd = {"apt-get": ["apt-get", "install", "-y", *pkgs], "dnf": ["dnf", "install", "-y", *pkgs],
+               "pacman": ["pacman", "-S", "--needed", "--noconfirm", *pkgs]}[mgr]
+        try:
+            check_run(privileged(cmd, gui), rep)
+            return True
+        except KasaiiError as e:
+            raise KasaiiError(_("Al motor le faltan bibliotecas del sistema ({libs}). Instala {pkgs} y vuelve a "
+                                "intentarlo.\n{e}", libs=", ".join(missing), pkgs=" ".join(pkgs), e=e))
+    raise KasaiiError(_("Al motor le faltan bibliotecas del sistema: {libs}.", libs=", ".join(missing)))
+
+
+def install_prebuilt(paths: Paths, cfg: dict, rep: Reporter, gui: bool = False) -> Path:
     tag = cfg.get("engine", {}).get("release_tag") or os.environ.get("LLAMA_TAG")
     rep.step(_("Buscando binarios oficiales de llama.cpp") + (f" ({tag})" if tag else " " + _("(última versión)")))
-    rel = download.fetch_json(f"{RELEASES_API}/tags/{tag}" if tag else f"{RELEASES_API}/latest")
-    tag = rel.get("tag_name", tag or "?")
     rx = _asset_regex()
-    assets = [a for a in rel.get("assets", []) if rx.search(a["name"]) and not a["name"].startswith("cudart")]
+    rel = _find_release(tag, rx, rep)
+    tag = rel.get("tag_name", tag or "?")
+    assets = _assets_for(rel, rx)
     if not assets:
-        raise MapleError(_('La versión {tag} no tiene binarios para {os_name}-{cpu_arch}.', tag=tag, os_name=os_name(), cpu_arch=cpu_arch()))
+        raise KasaiiError(_('La versión {tag} no tiene binarios para {os_name}-{cpu_arch}.', tag=tag, os_name=os_name(), cpu_arch=cpu_arch()))
     asset = assets[0]
     rep.log(_('Versión: {tag}   Paquete: {name} ({v} MiB)', tag=tag, name=asset['name'], v=format(asset.get('size', 0) / 2**20, '.0f')))
 
@@ -211,7 +296,7 @@ def install_prebuilt(paths: Paths, cfg: dict, rep: Reporter) -> Path:
     found = next((p for p in tmp.rglob(f"llama-server{EXE}") if p.is_file()), None)
     if not found:
         shutil.rmtree(tmp, ignore_errors=True)
-        raise MapleError(_("El paquete descargado no contiene llama-server."))
+        raise KasaiiError(_("El paquete descargado no contiene llama-server."))
     rel_bin = found.parent.relative_to(tmp)
     shutil.rmtree(dest, ignore_errors=True)
     tmp.rename(dest)
@@ -226,9 +311,11 @@ def install_prebuilt(paths: Paths, cfg: dict, rep: Reporter) -> Path:
 
     srv = bin_dir / f"llama-server{EXE}"
     rc, out = capture([srv, "--version"], timeout=60)
+    if rc != 0 and IS_LINUX and _install_missing_libs(out, rep, gui):
+        rc, out = capture([srv, "--version"], timeout=60)
     if rc != 0:
         hint = ("\n" + _("En Windows puede faltar el 'Microsoft Visual C++ Redistributable' (x64).") if IS_WINDOWS else "")
-        raise MapleError(_('llama-server no arranca:\n{v}{hint}', v=out.strip()[-800:], hint=hint))
+        raise KasaiiError(_('llama-server no arranca:\n{v}{hint}', v=out.strip()[-800:], hint=hint))
     rep.log(out.strip().splitlines()[-1] if out.strip() else "")
 
     (paths.engine / "current.json").write_text(
@@ -249,7 +336,7 @@ def _extract(archive: Path, dest: Path) -> None:
         with zipfile.ZipFile(archive) as z:
             for n in z.namelist():
                 if not (root / n).resolve().is_relative_to(root):
-                    raise MapleError(_('Ruta peligrosa en el zip: {n}', n=n))
+                    raise KasaiiError(_('Ruta peligrosa en el zip: {n}', n=n))
             z.extractall(dest)
     else:
         with tarfile.open(archive, "r:*") as t:
@@ -258,7 +345,7 @@ def _extract(archive: Path, dest: Path) -> None:
             else:
                 for m in t.getmembers():
                     if not (root / m.name).resolve().is_relative_to(root) or m.isdev():
-                        raise MapleError(_('Ruta peligrosa en el tar: {name}', name=m.name))
+                        raise KasaiiError(_('Ruta peligrosa en el tar: {name}', name=m.name))
                 t.extractall(dest)
 
 
@@ -297,7 +384,7 @@ def ensure_build_deps(rep: Reporter, gui: bool) -> None:
             hint = _("Instala Git, CMake y Visual Studio Build Tools (C++), o usa el método 'prebuilt'.")
         else:
             hint = _("Instala git, cmake y un compilador C++ (gcc/g++).")
-        raise MapleError(_('Faltan herramientas para compilar: {join}.\n{hint}', join=', '.join(missing), hint=hint))
+        raise KasaiiError(_('Faltan herramientas para compilar: {join}.\n{hint}', join=', '.join(missing), hint=hint))
 
 
 def install_source(paths: Paths, cfg: dict, rep: Reporter, gui: bool = False) -> Path:
@@ -312,7 +399,7 @@ def install_source(paths: Paths, cfg: dict, rep: Reporter, gui: bool = False) ->
     if (src / ".git").is_dir():
         rc, cur = capture(["git", "-C", src, "remote", "get-url", "origin"])
         if cur.strip() != repo:
-            raise MapleError(_('{src} ya existe con otro origen ({strip}).\nBórralo o usa otro IA_DIR para cambiar a {repo}.', src=src, strip=cur.strip(), repo=repo))
+            raise KasaiiError(_('{src} ya existe con otro origen ({strip}).\nBórralo o usa otro IA_DIR para cambiar a {repo}.', src=src, strip=cur.strip(), repo=repo))
         rep.step(_('Actualizando el código en {src}', src=src))
     else:
         rep.step(_('Descargando {repo}', repo=repo))
@@ -327,10 +414,10 @@ def install_source(paths: Paths, cfg: dict, rep: Reporter, gui: bool = False) ->
     if "maple" not in arch_file.read_text(encoding="utf-8", errors="replace").lower():
         msg = ("Este código de llama.cpp no incluye la arquitectura 'maple'. Usa una versión más "
                "reciente o el fork de DeepGrove (source_repo=deepgrove).")
-        if os.environ.get("MAPLE_SKIP_ARCH_CHECK"):
+        if env_compat("SKIP_ARCH_CHECK"):
             rep.warn(msg)
         else:
-            raise MapleError(msg + "\n(Para otros modelos puedes saltar esta comprobación con MAPLE_SKIP_ARCH_CHECK=1)")
+            raise KasaiiError(msg + "\n(Para otros modelos puedes saltar esta comprobación con KASAII_SKIP_ARCH_CHECK=1)")
 
     opts = ["-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=ON", "-DLLAMA_OPENSSL=OFF",
             "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF"]
@@ -352,7 +439,7 @@ def install_source(paths: Paths, cfg: dict, rep: Reporter, gui: bool = False) ->
         _build_file(paths).unlink(missing_ok=True)
     srv = find_binary(paths, {"engine": {}}, "llama-server")
     if not srv:
-        raise MapleError(_("La compilación terminó pero no aparece llama-server."))
+        raise KasaiiError(_("La compilación terminó pero no aparece llama-server."))
     for b in BINARIES:
         if not find_binary(paths, {"engine": {}}, b):
             rep.warn(_('No se ha generado {b}', b=b))

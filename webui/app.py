@@ -57,43 +57,45 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("WEBUI_PORT", "9999"))
 IA_DIR = Path(os.environ.get("IA_DIR", Path.home() / "IA"))
 MCP_ROOT = IA_DIR / "MCP"
-_MAPLE_URL_FIXED = os.environ.get("MAPLE_URL") or None
-_MAPLE_MODEL_FIXED = os.environ.get("MAPLE_MODEL") or None
-_maple_cfg_cache: tuple = (None, None)
+_URL_FIXED = os.environ.get("KASAII_URL") or os.environ.get("MAPLE_URL") or None        # MAPLE_*: nombres antiguos
+_MODEL_FIXED = os.environ.get("KASAII_MODEL") or os.environ.get("MAPLE_MODEL") or None
+_kasaii_cfg_cache: tuple = (None, None)
 
 
-def _maple_config() -> dict:
-    """$IA_DIR/maple_config.json (lo escribe KASAII); se relee solo si cambia."""
-    global _maple_cfg_cache
-    path = IA_DIR / "maple_config.json"
+def _kasaii_config() -> dict:
+    """$IA_DIR/kasaii_config.json (lo escribe KASAII); se relee solo si cambia."""
+    global _kasaii_cfg_cache
+    path = IA_DIR / "kasaii_config.json"
+    if not path.exists() and (IA_DIR / "maple_config.json").exists():
+        path = IA_DIR / "maple_config.json"                 # hasta 2.7.0 se llamaba así
     try:
         mtime = path.stat().st_mtime
     except OSError:
         return {}
-    if _maple_cfg_cache[0] != mtime:
+    if _kasaii_cfg_cache[0] != mtime:
         try:
-            _maple_cfg_cache = (mtime, json.loads(path.read_text(encoding="utf-8-sig")))
+            _kasaii_cfg_cache = (mtime, json.loads(path.read_text(encoding="utf-8-sig")))
         except (OSError, ValueError):
-            return _maple_cfg_cache[1] or {}
-    return _maple_cfg_cache[1] or {}
+            return _kasaii_cfg_cache[1] or {}
+    return _kasaii_cfg_cache[1] or {}
 
 
-def maple_url() -> str:
-    """URL de la API: MAPLE_URL (entorno/webui.env) o el host/puerto del motor en maple_config.json."""
-    if _MAPLE_URL_FIXED:
-        return _MAPLE_URL_FIXED
-    srv = _maple_config().get("server", {})
+def engine_url() -> str:
+    """URL de la API: KASAII_URL (entorno/webui.env) o el host/puerto del motor en kasaii_config.json."""
+    if _URL_FIXED:
+        return _URL_FIXED
+    srv = _kasaii_config().get("server", {})
     host = srv.get("host") or "127.0.0.1"
     if host in ("0.0.0.0", "::"):
         host = "127.0.0.1"
     return f"http://{host}:{srv.get('port') or 10000}/v1"
 
 
-def maple_model() -> str:
-    """Nombre del modelo: MAPLE_MODEL o el alias del modelo activo del motor (Maple u otro ternario)."""
-    if _MAPLE_MODEL_FIXED:
-        return _MAPLE_MODEL_FIXED
-    cfg = _maple_config()
+def engine_model() -> str:
+    """Nombre del modelo: KASAII_MODEL o el alias del modelo activo del motor (Maple u otro ternario)."""
+    if _MODEL_FIXED:
+        return _MODEL_FIXED
+    cfg = _kasaii_config()
     active = cfg.get("active_model") or "maple"
     entry = (cfg.get("custom_models") or {}).get(active) or (cfg.get("models") or {}).get(active) or {}
     return entry.get("alias") or ("maple-preview" if active == "maple" else active)
@@ -108,24 +110,24 @@ def admin_api():
     if _admin_mod is not None:
         return _admin_mod
     os.environ.setdefault("IA_DIR", str(IA_DIR))
-    cands = [os.environ.get("MAPLE_AI_HOME"), str(APP_DIR.parent), str(IA_DIR / "app"), os.environ.get("APPDIR")]
+    cands = [os.environ.get("KASAII_HOME"), str(APP_DIR.parent), str(IA_DIR / "app"), os.environ.get("APPDIR")]
     for c in cands:
-        if c and (Path(c) / "maple_ai" / "webapi.py").is_file():
+        if c and (Path(c) / "kasaii" / "webapi.py").is_file():
             if c not in sys.path:
                 sys.path.insert(0, c)
             try:
                 import importlib
-                _admin_mod = importlib.import_module("maple_ai.webapi")
+                _admin_mod = importlib.import_module("kasaii.webapi")
                 return _admin_mod
             except Exception as e:  # noqa: BLE001
                 _admin_err = f"{type(e).__name__}: {e}"
                 return None
-    _admin_err = "No se encuentra KASAII (maple_ai) junto a la WebUI ni en IA_DIR/app."
+    _admin_err = "No se encuentra KASAII (kasaii) junto a la WebUI ni en IA_DIR/app."
     return None
 
 
 # --------------------------------------------------------------------------- idioma
-# Español (el del código), inglés, francés e italiano. Ajuste «kasaii.language» de maple_config.json:
+# Español (el del código), inglés, francés e italiano. Ajuste «kasaii.language» de kasaii_config.json:
 # "auto" = idioma del sistema, y si no es uno de los cuatro (alemán, sueco…), inglés.
 UI_LANGS = ("es", "en", "fr", "it")
 I18N_DIR = APP_DIR / "i18n"
@@ -138,14 +140,14 @@ def _norm_lang(code) -> str:
 
 
 def _lang_file() -> Path:
-    return DATA_DIR / "language.txt"     # solo si la WebUI funciona sin KASAII (sin maple_config.json)
+    return DATA_DIR / "language.txt"     # solo si la WebUI funciona sin KASAII (sin kasaii_config.json)
 
 
 def ui_lang_setting() -> str:
     env = (os.environ.get("KASAII_LANGUAGE") or "").lower()
     if env in UI_LANGS:
         return env
-    cfg = _maple_config()
+    cfg = _kasaii_config()
     v = str((cfg.get("kasaii") or {}).get("language") or "").lower() if cfg else ""
     if not cfg:
         try:
@@ -379,7 +381,7 @@ def maps_config(probe: bool = True) -> dict[str, Any]:
     cfg.update(webui_url=url, embed_url=url + "/?embed=1", cors_origins=data.get("cors_origins") or [])
     if probe:
         try:
-            req = urllib.request.Request(cfg["embed_url"], headers={"User-Agent": "MapleWebUI"})
+            req = urllib.request.Request(cfg["embed_url"], headers={"User-Agent": "KASAII-WebUI"})
             with _urlopen(req, timeout=1.5) as r:
                 cfg["reachable"] = r.status < 500
                 xfo = (r.headers.get("X-Frame-Options") or "").upper()
@@ -409,7 +411,8 @@ def ensure_style_css() -> None:
         if not STYLE_PATH.exists():
             STYLE_PATH.write_text(DEFAULT_CSS, encoding="utf-8")
             print(f"  style.css: creado en {STYLE_PATH} (edítalo y recarga la página)")
-        elif f"maple-webui-style: {STYLE_VERSION}" not in STYLE_PATH.read_text(encoding="utf-8-sig", errors="replace"):
+        elif not any(f"{k}-webui-style: {STYLE_VERSION}" in STYLE_PATH.read_text(encoding="utf-8-sig", errors="replace")
+                     for k in ("kasaii", "maple")):          # «maple-»: nombre de la marca hasta 2.7.0
             ref = STYLE_PATH.with_name("style.default.css")
             ref.write_text(DEFAULT_CSS, encoding="utf-8")
             print(f"  style.css: tu versión es antigua; CSS actual de referencia en {ref}")
@@ -510,7 +513,7 @@ _rpc_id = itertools.count(1)
 _mcp_sessions: dict[str, str | None] = {}
 _tools_cache: dict[str, tuple[float, list]] = {}
 _lock = threading.Lock()
-UA = "Mozilla/5.0 (X11; Linux x86_64) MapleWebUI/0.3"
+UA = "Mozilla/5.0 (X11; Linux x86_64) KASAII-WebUI/0.3"
 
 
 def _parse_rpc(raw: str):
@@ -764,12 +767,12 @@ class ThinkSplitter:
             return out
 
 
-def maple_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ctx=None, url=None, model=None, extra=None):
+def engine_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ctx=None, url=None, model=None, extra=None):
     """Genera eventos {'type': 'thinking'|'content', 'text'} y al final {'type': 'end', ...}.
     url/model: otro motor (el revisor de los debates); extra: campos añadidos a la petición."""
     global _SEND_NUM_CTX
-    base_url = url or maple_url()
-    payload = {"model": model or maple_model(), "messages": messages, "temperature": temperature,
+    base_url = url or engine_url()
+    payload = {"model": model or engine_model(), "messages": messages, "temperature": temperature,
                "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True}}
     if extra:
         payload.update(extra)
@@ -938,7 +941,7 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
             if dropped and not notified:
                 notified = True
                 yield {"type": "notice", "text": _t("Contexto de {c} tokens: se omitieron {n} mensajes antiguos.", c=num_ctx, n=dropped)}
-            inner, end = maple_stream(fitted, use_tools, temperature, max_tokens, num_ctx, url=url, model=model, extra=extra), None
+            inner, end = engine_stream(fitted, use_tools, temperature, max_tokens, num_ctx, url=url, model=model, extra=extra), None
             try:
                 for ev in inner:
                     if ev["type"] == "end":
@@ -975,12 +978,12 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
         body = (e.read() or b"")[:300].decode("utf-8", "replace") if e.fp else ""
         yield {"type": "error", "message": _t("El motor respondió HTTP {c}: {b}", c=e.code, b=body)}
     except urllib.error.URLError as e:
-        yield {"type": "error", "message": _t("El motor no responde ({u}): {e}", u=url or maple_url(), e=e)}
+        yield {"type": "error", "message": _t("El motor no responde ({u}): {e}", u=url or engine_url(), e=e)}
     except Exception as e:
         yield {"type": "error", "message": str(e)}
 
 
-# ── Agente revisor: debate por turnos entre dos modelos (receta en maple_ai/debates/) ──
+# ── Agente revisor: debate por turnos entre dos modelos (receta en kasaii/debates/) ──
 DEBATE_CRITIQUE_CHARS = 1500
 
 
@@ -1103,7 +1106,7 @@ HTML = r"""<!DOCTYPE html>
 <link rel="alternate icon" href="/favicon.ico" sizes="16x16 32x32 48x48"/>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
 <meta name="theme-color" content="#141416"/>
-<script>try{document.documentElement.dataset.theme=localStorage.getItem("maple-theme")||"dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
+<script>try{document.documentElement.dataset.theme=(localStorage.getItem("kasaii-theme")||localStorage.getItem("maple-theme"))||"dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <style>
 /* Marca KASAII: logo de la barra y pantalla de inicio (concepto A, «El corte») */
 .k-logo{display:inline-flex;align-items:center;gap:7px;font-weight:900;letter-spacing:.14em;font-size:14px}
@@ -1224,6 +1227,37 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
 .st-dl dt{color:var(--muted)}.st-dl dd{margin:0;word-break:break-word}
 .st-tool{border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-bottom:6px;font-size:13px}
 .st-tool .ex{color:var(--muted);font-style:italic;font-size:12px}
+/* asistente de primera puesta en marcha: tarjetas que se deslizan */
+.wz{max-width:720px;padding:0;overflow:hidden}
+.wz-head{display:flex;gap:6px;padding:16px 20px 12px;border-bottom:1px solid var(--border)}
+.wz-dot{flex:1;font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+.wz-dot i{display:block;height:4px;border-radius:2px;background:var(--border)}
+.wz-dot.on{color:var(--text);font-weight:600}.wz-dot.on i,.wz-dot.done i{background:var(--accent)}
+.wz-view{overflow:hidden}
+.wz-track{display:flex;transition:transform .35s ease}
+.wz-card{flex:0 0 100%;min-width:0;padding:18px 22px;box-sizing:border-box;min-height:340px}
+.wz-card h2{margin:0 0 6px;font-size:21px}.wz-card .sub{color:var(--muted);font-size:13.5px;margin-bottom:14px}
+.wz-foot{display:flex;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--border);background:var(--bg)}
+.wz-foot .sp{flex:1}
+.wz-langs{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.wz-lang{display:flex;align-items:center;gap:14px;padding:14px 16px;border:2px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);font:inherit;font-size:16px;cursor:pointer;text-align:left}
+.wz-lang:hover{border-color:var(--accent)}.wz-lang.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--bg))}
+.wz-lang svg{width:54px;height:36px;border-radius:4px;flex:none;box-shadow:0 0 0 1px rgba(0,0,0,.25)}
+.wz-opt{display:flex;gap:12px;align-items:flex-start;padding:11px 12px;border:2px solid var(--border);border-radius:11px;margin-bottom:8px;background:var(--bg);cursor:pointer}
+.wz-opt.on{border-color:var(--accent)}.wz-opt.off{opacity:.55;cursor:not-allowed}
+.wz-opt input{margin-top:4px}.wz-opt .ci{font-size:24px;line-height:1}
+.wz-prog{margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+.wz-prog progress{width:100%;height:12px;accent-color:var(--accent2)}
+.wz-prog .t{font-size:12.5px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.wz-log{margin-top:8px}.wz-log summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
+.wz-log pre{max-height:220px;overflow:auto;font-size:11.5px;line-height:1.4;background:var(--bg2,#111);color:var(--text);padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin:6px 0 0}
+.wz-prog .l{font-size:13.5px;font-weight:600;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wz-end{text-align:center;padding-top:10px}.wz-end .ico-store{width:96px;height:96px;margin:10px auto}
+.wz-end p{max-width:520px;margin:10px auto;line-height:1.5}
+/* ventana de instalación de un servidor de la tienda (con su configuración incrustada) */
+.in-sheet{max-width:640px}.in-sheet.wide{max-width:1100px}
+.in-frame{width:100%;height:68vh;border:1px solid var(--border);border-radius:10px;background:#fff}
+.in-list{margin:10px 0;padding-left:20px;line-height:1.55}
 .wl-item{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);border-radius:10px;margin-bottom:6px;background:var(--bg);cursor:pointer}
 .wl-item .ci{font-size:22px;line-height:1}
 .prog-card{border:1px solid var(--warn);border-radius:var(--radius);background:var(--bg3);padding:10px 12px;margin-bottom:14px}
@@ -1249,7 +1283,9 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
   <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#141416"/><g transform="translate(-5 -4.5) scale(0.172)" fill="#F1EBDD"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/></g><path d="M33,63 Q44,30 63,1 Q53,38 33,63 Z" fill="#C4322A"/></svg>
   <h2 id="k-off-t">KASAII está apagado</h2><p id="k-off-p">Motor, servidores MCP y WebUI se han parado. Vuelve a abrirlo con su icono.</p></div></div>
 <div id="k-store" class="k-modal" role="dialog" aria-modal="true" aria-label="Tienda" onclick="if(event.target===this)storeClose()"><div class="k-sheet" id="k-store-sheet"></div></div>
-<div id="k-welcome" class="k-modal" role="dialog" aria-modal="true" aria-label="Bienvenida"><div class="k-sheet" id="k-welcome-sheet" style="max-width:680px"></div></div>
+<div id="k-wizard" class="k-modal" role="dialog" aria-modal="true" aria-label="Primeros pasos"><div class="k-sheet wz" id="k-wizard-sheet"></div></div>
+<div id="k-notice" class="k-modal" role="dialog" aria-modal="true"><div class="k-sheet" id="k-notice-sheet" style="max-width:480px"></div></div>
+<div id="k-inst" class="k-modal" role="dialog" aria-modal="true" aria-label="Instalar"><div class="k-sheet in-sheet" id="k-inst-sheet"></div></div>
 <div id="k-debate" class="k-modal" role="dialog" aria-modal="true" aria-label="Agente revisor" onclick="if(event.target===this)dbtClose()"><div class="k-sheet" id="k-debate-sheet" style="max-width:640px"></div></div>
 <div id="app">
   <div id="top" class="panel">
@@ -1515,7 +1551,7 @@ async function api(path,opts){const r=await fetch(path,opts);const ct=r.headers.
 async function loadMeta(){
   const m=await api('/api/meta');
   if(m.lang)renderLang(m.lang);
-  document.getElementById('api-url').textContent=m.maple_url;
+  document.getElementById('api-url').textContent=m.engine_url;
   document.getElementById('ia-dir').textContent=m.ia_dir;
   document.getElementById('model-pill').textContent=m.model;
 }
@@ -1550,7 +1586,7 @@ function renderLang(L){
 }
 async function setLang(v){
   const sel=$('lang-sel');sel.disabled=true;
-  try{const r=await fetch('/api/lang',{method:'POST',headers:{'Content-Type':'application/json','X-Maple-Admin':'1'},body:JSON.stringify({language:v})});
+  try{const r=await fetch('/api/lang',{method:'POST',headers:{'Content-Type':'application/json','X-Kasaii-Admin':'1'},body:JSON.stringify({language:v})});
     const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);
     location.reload()}catch(e){sel.disabled=false;alert(e.message||e)}}
 /* ── Interfaces propias de los servidores MCP (panel izquierdo: 📚 RAG y los demás) ──
@@ -1612,9 +1648,9 @@ window.addEventListener('message',e=>{
 
 const $=id=>document.getElementById(id),val=id=>$(id).value;
 function ja(s){return esc(JSON.stringify(String(s??'')))}   // literal JS seguro dentro de atributos HTML
-const LS_KEY='maple-webui-cfg';
+const LS_KEY='kasaii-webui-cfg';
 function saveCfg(){try{localStorage.setItem(LS_KEY,JSON.stringify({engine:val('web-engine'),n:val('web-n'),temp:val('temp'),ctx:val('ctx')}))}catch(e){}}
-function loadCfg(){try{const c=JSON.parse(localStorage.getItem(LS_KEY)||'{}');if(c.engine!=null)$('web-engine').value=c.engine;if(c.n)$('web-n').value=c.n;if(c.temp!=null&&c.temp!=='')$('temp').value=c.temp;if(c.ctx)$('ctx').value=c.ctx}catch(e){}ctxShow();updateWebHint()}
+function loadCfg(){try{const c=JSON.parse(localStorage.getItem(LS_KEY)||localStorage.getItem('maple-webui-cfg')||'{}');if(c.engine!=null)$('web-engine').value=c.engine;if(c.n)$('web-n').value=c.n;if(c.temp!=null&&c.temp!=='')$('temp').value=c.temp;if(c.ctx)$('ctx').value=c.ctx}catch(e){}ctxShow();updateWebHint()}
 function updateWebHint(){$('web-hint').textContent=$('web-toggle').checked?(val('web-engine').trim()||'duckduckgo')+' · '+tn(parseInt(val('web-n'))||3,'{n} resultado','{n} resultados'):tr('desactivado')}
 async function copyText(t){
   try{await navigator.clipboard.writeText(t);return true}catch(e){
@@ -1744,8 +1780,21 @@ async function runChat(){
   renderMessages();saveChatNow()}
 state.maps=null;state.mapClick=null;state.mapReady=false;
 function mapOrigin(){try{return new URL(state.maps.webui_url).origin}catch(e){return null}}
+/* aviso sencillo con botones: kNotice('título','texto',[[etiqueta,función],…]) */
+function kNotice(title,text,actions){
+  const sh=$('k-notice-sheet');window._kna=actions||[];
+  sh.innerHTML=`<h2 style="margin-top:0">${esc(title)}</h2><p>${esc(text)}</p><div class="tb-row" style="justify-content:flex-end;margin-top:14px">`+
+    (actions||[]).map(([l],i)=>`<button type="button" class="btn${i===0?' primary':''}" onclick="kNoticeDo(${i})">${esc(l)}</button>`).join('')+
+    `<button type="button" class="btn" onclick="kNoticeDo(-1)">${tr('Cerrar')}</button></div>`;
+  $('k-notice').classList.add('open')}
+function kNoticeDo(i){$('k-notice').classList.remove('open');const a=(window._kna||[])[i];if(a&&a[1])a[1]()}
 async function toggleMapPane(on){
   const b=$('cbody');on=on===undefined?!b.classList.contains('map-open'):on;
+  if(on&&!$('mp-frame').getAttribute('src')){   // sin el servidor de mapas instalado: aviso y a la Tienda, sin abrir el panel
+    let c=null;try{c=await api('/api/maps')}catch(e){}
+    if(c&&!c.configured)return kNotice('🗺️ '+tr('El mapa aún no está instalado'),
+      tr('Instala «Mapas» desde la Tienda: allí eliges qué zona del mundo descargar.'),
+      [[tr('Abrir la Tienda'),async()=>{await storeOpen();if(sto.rows.some(r=>r.id==='maps'))instOpen('maps')}]])}
   if(!on)mapFull(false);b.classList.toggle('map-open',on);$('map-btn').classList.toggle('primary',on);
   if(on)await loadMapFrame()}
 function reloadMap(){$('mp-frame').removeAttribute('src');state.mapReady=false;loadMapFrame()}
@@ -1846,7 +1895,7 @@ function ctxStep(d){const v=ctxValue();
   if(n===undefined)n=v;   // en los extremos (4K / 256K) se queda donde está
   $('ctx').value=n;ctxChange()}
 /* ── Tema claro / oscuro ── */
-function setTheme(t){try{appsTheme(t)}catch(e){}document.documentElement.dataset.theme=t;try{localStorage.setItem('maple-theme',t)}catch(e){}
+function setTheme(t){try{appsTheme(t)}catch(e){}document.documentElement.dataset.theme=t;try{localStorage.setItem('kasaii-theme',t)}catch(e){}
   $('theme-light').classList.toggle('primary',t==='light');$('theme-dark').classList.toggle('primary',t==='dark')}
 /* ── Mapa a pantalla completa ── */
 const SVG_EXPAND='<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>';
@@ -1914,7 +1963,7 @@ const SET_FIELDS=[
  ['server','host',tr('Escuchar en'),'select','127.0.0.1,0.0.0.0'],
 ];
 async function admPost(path,body){
-  const r=await fetch('/api/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Maple-Admin':'1'},body:JSON.stringify(body||{})});
+  const r=await fetch('/api/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Kasaii-Admin':'1'},body:JSON.stringify(body||{})});
   const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);
   if(d.job)admWatch(d.job);return d}
 function admErr(e){alert(e.message||e)}
@@ -1927,9 +1976,10 @@ async function admLoad(force){
   $('tb-unavailable').style.display='none';$('tb-main').style.display='';
   adm.st=st;if(force)adm.dirty=false;admRender();
   if(st.job&&st.job.state==='running'&&adm.jobId!==st.job.id)admWatch(st.job);
+  const wz=st.wizard&&st.wizard.show;
+  if(wz&&!wiz.open)wizShow();else if(wiz.open)wizRender();
   if(!adm.autoOpened){adm.autoOpened=true;
-    if((!st.engine.installed||!st.active.present)&&state.open===null)togglePanel('top')}
-  if(st.welcome&&st.welcome.show&&!adm.welcomeSeen&&!(st.job&&st.job.state==='running')){adm.welcomeSeen=true;welcomeShow(st.welcome)}
+    if(!wz&&(!st.engine.installed||!st.active.present)&&state.open===null)togglePanel('top')}
 }
 function srvText(s,ses){return s.health==='ok'?['ok',tr('En marcha')]:s.health==='loading'?['warn',tr('Cargando el modelo…')]:
   s.port_busy?['bad',tr('Puerto ocupado por otro programa')]:s.pid?['warn',tr('Arrancando…')]:
@@ -2031,7 +2081,7 @@ function admRenderCatalog(st){
   const hc=$('tb-head-cat');hc.style.display=(nNew||nUpd)?'':'none';
   hc.innerHTML='<span class="ico-store"></span> '+esc([nNew?tn(nNew,'{n} nuevo','{n} nuevos'):'',nUpd?tn(nUpd,'{n} por actualizar','{n} por actualizar'):''].filter(Boolean).join(' · '));
   $('tb-cat-src').textContent=c.configured?('· '+(c.source==='remoto'?'GitHub':tr('incluido en KASAII'))+(c.updated?' · '+c.updated:'')+(c.fetched_at?' · '+tr('comprobado {d}',{d:fmtDT(c.fetched_at*1000)}):'')):'';
-  $('tb-cat-msg').innerHTML=!c.configured?tr('Aún no está configurado el repositorio de KASAII en GitHub (ajuste {k} en {f}). Cuando lo esté, aquí aparecerán los servidores que se pueden instalar.',{k:'<code>kasaii.github_repo</code>',f:'<code>maple_config.json</code>'}):
+  $('tb-cat-msg').innerHTML=!c.configured?tr('Aún no está configurado el repositorio de KASAII en GitHub (ajuste {k} en {f}). Cuando lo esté, aquí aparecerán los servidores que se pueden instalar.',{k:'<code>kasaii.github_repo</code>',f:'<code>kasaii_config.json</code>'}):
     c.error?tr('⚠ No se pudo descargar el catálogo: {e} · se muestra la última copia.',{e:esc(c.error)}):
     c.rows.length?tr('Cada servidor se descarga de su repositorio, en la versión fijada por el catálogo, y se instala en la carpeta MCP. KASAII lo arranca solo al terminar.'):tr('El catálogo está vacío por ahora.');
   const busy=adm.jobRunning;
@@ -2051,7 +2101,7 @@ function admRenderCatalog(st){
       <div class="cb">${tags.join(' ')}</div><div class="cd">${esc(r.description)}</div>
       ${r.system_deps||r.size?`<div class="cm">${r.size?'📦 '+esc(r.size):''}${r.system_deps&&r.size?' · ':''}${r.system_deps?tr('Necesita: {d}',{d:esc(r.system_deps)}):''}</div>`:''}
       <div class="cb">${b.join(' ')}</div></div>`}).join('');
-  $('tb-upd').innerHTML=!u.configured?'':u.available?tr('⬆ Hay una versión nueva de KASAII: {v} (tienes {c})',{v:`<strong>${esc(u.latest)}</strong>`,c:esc(u.current)})+(u.url?` · <a href="${esc(u.url)}" target="_blank" rel="noopener">${tr('novedades ↗')}</a>`:'')+(u.appimage?' · '+tr('descárgala desde la página (AppImage)'):''):
+  $('tb-upd').innerHTML=!u.configured?'':u.available?tr('⬆ Hay una versión nueva de KASAII: {v} (tienes {c})',{v:`<strong>${esc(u.latest)}</strong>`,c:esc(u.current)})+(u.url?` · <a href="${esc(u.url)}" target="_blank" rel="noopener">${tr('novedades ↗')}</a>`:'')+(u.appimage?' · '+tr('descarga el paquete nuevo desde la página'):''):
     `KASAII ${esc(u.current)} · ${u.latest?tr('es la última versión'):tr('sin releases publicadas todavía')}`+(u.checked_at?' · '+tr('comprobado {d}',{d:fmtDT(u.checked_at*1000)}):'')+(u.error?' · ⚠ '+esc(u.error):'');
   // al abrir el panel, los «nuevos» dejan de serlo
   if(nNew&&state.open==='top'&&!adm.seenSent){adm.seenSent=true;setTimeout(()=>admPost('catalog/seen').catch(()=>{}),4000)}
@@ -2138,12 +2188,14 @@ async function admPoll(){
   const j=d.job;if(!j)return;admJobRender(j);
   if(j.state==='running')adm.jobTimer=setTimeout(admPoll,700);
   else{adm.jobRunning=false;admLoad();loadMeta().catch(()=>{});loadMcp().catch(()=>{});appsLoad().catch(()=>{});
+    if($('k-store').classList.contains('open'))storeLoad();
     if(j.state==='error'){$('tb-log-wrap').open=true}}}
 function admJobRender(j){
   if(j.lines&&j.lines.length){const lg=$('tb-log');const atEnd=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;
     lg.textContent+=j.lines.join('\n')+'\n';if(lg.textContent.length>200000)lg.textContent=lg.textContent.slice(-150000);
     if(atEnd)lg.scrollTop=lg.scrollHeight}
   adm.jobSince=j.next;
+  wizJob(j);instJob(j);
   const run=j.state==='running';
   if(!adm.hideJob)$('tb-job').style.display='';
   $('tb-job-title').textContent=j.title;
@@ -2178,21 +2230,112 @@ async function progInstall(server,name){
   try{await admPost('program/install',{server,name});if(state.open!=='top')togglePanel('top')}catch(e){admErr(e)}}
 async function progRecheck(){try{const d=await admPost('program/recheck');renderPrograms(d.programs||[])}catch(e){admErr(e)}}
 
-/* ───────── Cartel de bienvenida: herramientas recomendadas tras instalar KASAII ───────── */
+/* ───────── Asistente de primera puesta en marcha: idioma → modelo → herramientas → listo ───────── */
 const TIER_NAME={recommended:tr('Recomendadas'),optional:tr('Opcionales'),extra:tr('Extra')};
-function welcomeShow(w){
-  const groups=['recommended','optional','extra'].map(t=>[t,w.items.filter(x=>x.tier===t)]).filter(g=>g[1].length);
-  $('k-welcome-sheet').innerHTML=`<h2>${tr('¡KASAII está listo! 🎉')}</h2><div class="sub">${tr('Elige las herramientas que quieres darle. Se instalan una detrás de otra y puedes añadir o quitar más cuando quieras en la Tienda.')}</div>`+
-    groups.map(([t,items])=>`<div class="st-sec">${esc(tr(TIER_NAME[t]))}</div>`+items.map(x=>`<label class="wl-item"><input type="checkbox" class="wl-cb" value="${esc(x.id)}" data-size="${esc(x.size||'')}" ${t==='recommended'?'checked':''}/><span class="ci">${esc(x.icon)}</span><span style="flex:1"><strong>${esc(x.name)}</strong> <span class="tb-hint">${x.size?'📦 '+esc(x.size):''}</span><br><span class="tb-hint">${esc(x.description||'')}</span>${x.system_deps?'<br><span class="tb-hint">'+tr('Necesita: {d}',{d:esc(x.system_deps)})+'</span>':''}</span></label>`).join('')).join('')+
-    `<div class="tb-row" style="margin-top:14px"><button type="button" class="btn primary" onclick="welcomeInstall()">${tr('⬇ Instalar las elegidas')}</button><button type="button" class="btn" onclick="welcomeLater()">${tr('Ahora no')}</button>
-     <span class="tb-hint">${tr('Algunas necesitan una configuración inicial (p. ej. elegir el mapa o la Wikipedia): aparecerá en el panel 📚.')}</span></div>`;
-  $('k-welcome').classList.add('open')}
-async function welcomeInstall(){
-  const ids=[...document.querySelectorAll('.wl-cb:checked')].map(x=>x.value);
-  if(!ids.length){welcomeLater();return}
-  $('k-welcome').classList.remove('open');
-  try{await admPost('catalog/install_many',{ids});if(state.open!=='top')togglePanel('top')}catch(e){admErr(e)}}
-async function welcomeLater(){$('k-welcome').classList.remove('open');try{await admPost('welcome/dismiss')}catch(e){}}
+const WZ_FLAGS={
+  es:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="3" height="2" fill="#AA151B"/><rect y=".5" width="3" height="1" fill="#F1BF00"/></svg>',
+  en:'<svg viewBox="0 0 60 30" preserveAspectRatio="xMidYMid slice"><clipPath id="wz-uk-t"><path d="M30,15h30v15zv15h-30zh-30v-15zv-15h30z"/></clipPath><rect width="60" height="30" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" clip-path="url(#wz-uk-t)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></svg>',
+  fr:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#002395"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#ED2939"/></svg>',
+  it:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#009246"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#CE2B37"/></svg>'};
+const WZ_LANGS=[['es','Español'],['en','English'],['fr','Français'],['it','Italiano']];
+const wiz={open:false,step:0,lang:null,model:null,checked:null,busy:null,err:null,lines:[]};
+/* últimas líneas del registro de la tarea (desplegable) cuando algo falla; el registro completo está en logs/tareas.log */
+function logTail(lines){if(!lines||!lines.length)return '';
+  return `<details class="wz-log"><summary>${tr('Ver el registro')}</summary><pre>${esc(lines.slice(-30).join('\n'))}</pre></details>`}
+function wizData(){return (adm.st&&adm.st.wizard)||{}}
+function wizShow(){
+  if(wiz.open)return;wiz.open=true;
+  let s=0;try{s=parseInt(localStorage.getItem('kasaii-wizard')||'0',10)||0}catch(e){}
+  wiz.step=Math.max(0,Math.min(3,s));wiz.lang=LANG;
+  const job=adm.st&&adm.st.job;if(job&&job.state==='running')wiz.busy=wiz.step===2?'servers':'model';
+  const sh=$('k-wizard-sheet');
+  sh.innerHTML=`<div class="wz-head" id="wz-head"></div><div class="wz-view"><div class="wz-track" id="wz-track">${[0,1,2,3].map(i=>`<section class="wz-card" id="wz-c${i}"></section>`).join('')}</div></div><div class="wz-foot" id="wz-foot"></div>`;
+  $('k-wizard').classList.add('open');wizRender()}
+function wizGo(n){wiz.step=Math.max(0,Math.min(3,n));wiz.err=null;try{localStorage.setItem('kasaii-wizard',String(wiz.step))}catch(e){}wizRender()}
+function wizRender(){
+  if(!wiz.open)return;const w=wizData(),names=[tr('Idioma'),tr('Modelo de IA'),tr('Herramientas'),tr('¡Listo!')];
+  $('wz-head').innerHTML=names.map((n,i)=>`<div class="wz-dot${i===wiz.step?' on':i<wiz.step?' done':''}"><i></i>${i+1}. ${esc(n)}</div>`).join('');
+  $('wz-track').style.transform=`translateX(-${wiz.step*100}%)`;
+  wizCard0();wizCard1(w);wizCard2(w);wizCard3();
+  // solo la tarjeta visible se puede usar con el teclado
+  [0,1,2,3].forEach(i=>{const c=$('wz-c'+i);c.inert=i!==wiz.step;c.setAttribute('aria-hidden',String(i!==wiz.step))});
+  const run=!!wiz.busy,b=[];
+  b.push(`<button type="button" class="btn" ${wiz.step===0||run?'disabled':''} onclick="wizGo(wiz.step-1)">‹ ${tr('Atrás')}</button><span class="sp"></span>`);
+  if(wiz.step===0)b.push(`<button type="button" class="btn primary" onclick="wizNext0()">${tr('Siguiente')} ›</button>`);
+  if(wiz.step===1){const m=wizModelRow(w);
+    if(run)b.push(`<button type="button" class="btn primary" disabled>${tr('Descargando…')}</button>`);
+    else if(m&&m.present)b.push(`<button type="button" class="btn primary" onclick="wizGo(2)">${tr('Siguiente')} ›</button>`);
+    else b.push(`<button type="button" class="btn primary" ${m?'':'disabled'} onclick="wizModel()">⬇ ${tr('Descargar')}</button>`)}
+  if(wiz.step===2){const todo=wizTodo(w);
+    b.push(`<button type="button" class="btn primary" ${run?'disabled':''} onclick="wizNext2()">${run?tr('Instalando…'):todo.length?'⬇ '+tr('Instalar y seguir'):tr('Siguiente')+' ›'}</button>`)}
+  if(wiz.step===3)b.push(`<button type="button" class="btn primary" onclick="wizFinish()">${tr('Empezar a usar KASAII')}</button>`);
+  $('wz-foot').innerHTML=b.join('')}
+function wizCard0(){
+  $('wz-c0').innerHTML=`<h2>${tr('¡Hola! Te damos la bienvenida a KASAII')}</h2><div class="sub">${tr('Tu inteligencia artificial en casa, en tu ordenador. Primero, elige el idioma.')}</div>
+    <div class="wz-langs" role="radiogroup">`+WZ_LANGS.map(([c,n])=>`<button type="button" role="radio" aria-checked="${wiz.lang===c}" class="wz-lang${wiz.lang===c?' on':''}" onclick="wiz.lang='${c}';wizRender()">${WZ_FLAGS[c]}<span>${n}</span></button>`).join('')+
+    `</div><p class="tb-hint" style="margin-top:16px">${tr('Puedes cambiarlo cuando quieras en el panel ⚙️ Configuración, a la derecha.')}</p>`}
+async function wizNext0(){
+  if(wiz.lang===LANG)return wizGo(1);
+  try{localStorage.setItem('kasaii-wizard','1')}catch(e){}
+  try{const r=await fetch('/api/lang',{method:'POST',headers:{'Content-Type':'application/json','X-Kasaii-Admin':'1'},body:JSON.stringify({language:wiz.lang})});
+    const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);location.reload()}catch(e){alert(e.message||e)}}
+function wizModelRow(w){const ms=w.models||[];
+  if(!wiz.model){const act=ms.find(m=>m.active&&m.present);wiz.model=(act||ms.find(m=>m.id===w.default)||ms[0]||{}).id||null}
+  return ms.find(m=>m.id===wiz.model)}
+function wizCard1(w){
+  const ms=w.models||[],sel=wizModelRow(w),run=wiz.busy==='model';
+  const opt=m=>{const r=m.requirements||{},low=r.ram_ok===false,on=m.id===wiz.model;
+    const tags=[m.recommended?'<span class="badge ok">'+tr('Recomendado')+'</span>':'',m.experimental?'<span class="badge setup">'+tr('🧪 experimental')+'</span>':'',m.present?'<span class="badge ok">'+tr('✔ descargado')+'</span>':''].join(' ');
+    return `<label class="wz-opt${on?' on':''}${low?' off':''}"><input type="radio" name="wz-model" value="${esc(m.id)}" ${on?'checked':''} ${low||run?'disabled':''} onchange="wiz.model=this.value;wizRender()"/>
+      <span class="ci">${esc(m.icon||'🍁')}</span><span style="flex:1"><strong>${esc(m.label)}</strong> <span class="tb-hint">📦 ${esc(m.size_hint||'')}</span> ${tags}<br><span class="tb-hint">${esc(m.notes||'')}</span>
+      ${r.ram_gb?'<br><span class="tb-hint">'+(low?'⚠ ':'')+tr('Necesita unos {g} GB de RAM; este equipo tiene {t} GB.',{g:r.ram_gb,t:r.ram_total_gb??'?'})+'</span>':''}</span></label>`};
+  let extra='';
+  if(run)extra=`<div class="wz-prog"><div class="l" id="wz-prog-l">${tr('Empezando…')}</div><progress id="wz-prog" max="1000"></progress><div class="t" id="wz-prog-t"></div></div>`;
+  else if(wiz.err)extra=`<div class="wz-prog err">❌ ${esc(wiz.err)}<br><span class="tb-hint">${tr('Pulsa «Descargar» para reintentar: lo que ya se descargó no se pierde.')}</span>${logTail(wiz.lines)}</div>`;
+  else if(sel&&!sel.present)extra=`<p class="tb-hint">${w.engine_installed?'':tr('También se instalará el motor que hace funcionar el modelo (llama.cpp).')+(w.engine_method==='source'?' '+tr('Se compila en tu equipo: puede tardar entre 5 y 15 minutos.'):'')+' '}${tr('No se puede seguir hasta que termine la descarga.')}</p>`;
+  $('wz-c1').innerHTML=`<h2>${tr('Elige el cerebro de tu IA')}</h2><div class="sub">${tr('Son modelos ternarios: funcionan bien sin tarjeta gráfica. Se descargan una sola vez y todo queda en tu ordenador.')}</div>`+
+    (ms.length?ms.map(opt).join(''):'<p class="muted">'+tr('No hay modelos disponibles.')+'</p>')+extra+
+    `<p style="margin-top:12px"><a href="#" class="tb-hint" onclick="event.preventDefault();wizManual()">${tr('Ya tengo un modelo: configurarlo a mano')}</a></p>`}
+async function wizModel(){const id=wiz.model;if(!id)return;
+  try{wiz.err=null;wiz.lines=[];wiz.busy='model';wizRender();await admPost('wizard/model',{id})}catch(e){wiz.busy=null;wiz.err=e.message;wizRender()}}
+function wizTodo(w){if(!wiz.checked)wiz.checked=new Set((w.servers||[]).filter(x=>x.checked&&!x.installed).map(x=>x.id));
+  return (w.servers||[]).filter(x=>!x.installed&&wiz.checked.has(x.id)).map(x=>x.id)}
+/* «Descarga también: bge-m3 (610 MiB)», solo lo que aún no está */
+function dlText(ds){const p=(ds||[]).filter(d=>!d.present);if(!p.length)return '';
+  return tr('Descarga también: {l}',{l:p.map(d=>d.label+(d.size_text?' ('+d.size_text+')':'')).join(', ')})}
+function wizCard2(w){
+  const ss=w.servers||[],run=wiz.busy==='servers';wizTodo(w);
+  const item=x=>`<label class="wz-opt${x.installed||wiz.checked.has(x.id)?' on':''}"><input type="checkbox" ${x.installed||wiz.checked.has(x.id)?'checked':''} ${x.installed||run?'disabled':''} onchange="this.checked?wiz.checked.add('${esc(x.id)}'):wiz.checked.delete('${esc(x.id)}');wizRender()"/>
+    <span class="ci">${esc(x.icon)}</span><span style="flex:1"><strong>${esc(x.name)}</strong> <span class="tb-hint">${x.size?'📦 '+esc(x.size):''}</span> ${x.installed?'<span class="badge ok">'+tr('✔ instalado')+'</span>':''}<br><span class="tb-hint">${esc(x.description||'')}</span>
+    ${x.programs&&x.programs.length&&!x.installed?'<br><span class="tb-hint">🔑 '+tr('Instala también {p}: el sistema te pedirá la contraseña.',{p:esc(x.programs.join(', '))})+'</span>':''}
+    ${dlText(x.downloads)?'<br><span class="tb-hint">⬇ '+esc(dlText(x.downloads))+'</span>':''}</span></label>`;
+  $('wz-c2').innerHTML=`<h2>${tr('Herramientas para tu IA')}</h2><div class="sub">${tr('Estas funcionan nada más instalarlas, sin configurar nada. Te recomendamos las que ya están marcadas.')}</div>`+
+    (ss.length?ss.map(item).join(''):'<p class="muted">'+tr('No hay herramientas disponibles ahora mismo (¿sin conexión?). Las encontrarás en la Tienda.')+'</p>')+
+    (run?`<div class="wz-prog"><div class="l" id="wz-prog-l">${tr('Empezando…')}</div><progress id="wz-prog" max="1000"></progress><div class="t" id="wz-prog-t"></div></div>`:wiz.err?`<div class="wz-prog err">⚠ ${esc(wiz.err)}${logTail(wiz.lines)}</div>`:'')}
+async function wizNext2(){const todo=wizTodo(wizData());if(!todo.length)return wizGo(3);
+  try{wiz.err=null;wiz.lines=[];wiz.busy='servers';wizRender();await admPost('catalog/install_many',{ids:todo})}catch(e){wiz.busy=null;wiz.err=e.message;wizRender()}}
+function wizCard3(){
+  $('wz-c3').innerHTML=`<div class="wz-end"><h2>${tr('¡Todo listo! 🎉')}</h2><span class="ico-store" aria-hidden="true" style="display:block"></span>
+    <p>${tr('KASAII ya funciona. Escribe tu pregunta abajo, en el chat, y la IA te responderá desde tu propio ordenador.')}</p>
+    <p>${tr('¿Quieres más herramientas, como los mapas, la Wikipedia sin conexión o las transcripciones de YouTube? Las tienes en la Tienda: el botón de la tiendecita, arriba.')}</p></div>`}
+async function wizFinish(){$('k-wizard').classList.remove('open');wiz.open=false;try{localStorage.removeItem('kasaii-wizard')}catch(e){}
+  try{await admPost('wizard/done')}catch(e){}admLoad();setTimeout(()=>{const i=$('input');if(i)i.focus()},100)}
+async function wizManual(){await wizFinish();if(state.open!=='top')togglePanel('top')}
+/* barra de progreso compartida: título arriba; abajo tamaño, %, velocidad y tiempo restante */
+function progPaint(j,pr,l,t,line){
+  const p=j.progress;if(!pr||!l||!t)return;
+  if(p&&p.steps){pr.value=1000*p.done/Math.max(1,p.total);l.textContent=p.label||j.title;t.textContent=p.text}
+  else if(p&&p.total){pr.value=1000*p.done/p.total;l.textContent=p.label||j.title;
+    const r=p.text.split(' · ');r.splice(1,0,Math.floor(100*p.done/p.total)+' %');t.textContent=r.join(' · ')}
+  else{pr.removeAttribute('value');l.textContent=p?(p.label||j.title):(line||j.title||'');t.textContent=p?p.text:''}}
+function wizJob(j){
+  if(!wiz.open||!wiz.busy)return;
+  if(j.lines&&j.lines.length){wiz.line=j.lines[j.lines.length-1];wiz.lines.push(...j.lines);if(wiz.lines.length>400)wiz.lines.splice(0,wiz.lines.length-400)}
+  if(j.state==='running')progPaint(j,$('wz-prog'),$('wz-prog-l'),$('wz-prog-t'),wiz.line);
+  if(j.state!=='running'){const was=wiz.busy;wiz.busy=null;
+    if(j.state==='done'){wiz.err=null;if(was==='servers'){wiz.step=3;try{localStorage.setItem('kasaii-wizard','3')}catch(e){}}}
+    else wiz.err=j.error||tr('cancelado');
+    wizRender()}}
 
 /* ───────── Tienda: servidores MCP (fichas de su kasaii.json) y modelos del catálogo ───────── */
 const CAT_NAME={utilities:tr('Utilidades'),knowledge:tr('Conocimiento'),productivity:tr('Productividad'),media:tr('Multimedia'),development:tr('Desarrollo'),home:tr('Hogar'),communication:tr('Comunicación'),education:tr('Educación'),science:tr('Ciencia'),games:tr('Juegos')};
@@ -2268,7 +2411,54 @@ function storeDetail(id){
       <dt>${tr('Disco')}</dt><dd>${gb(r.disk_gb)}${r.disk_after_setup_gb?' → '+gb(r.disk_after_setup_gb)+' '+tr('tras configurarlo'):''}</dd><dt>${tr('Programas')}</dt><dd>${progs}</dd></dl>
       ${perms?`<h4>${tr('Qué hace en tu equipo')}</h4><dl class="st-dl">${perms}</dl>`:''}
       <h4>${tr('Origen')}</h4><div class="tb-hint">${r.homepage?`<a href="${esc(r.homepage)}" target="_blank" rel="noopener">${esc(r.homepage)}</a>`:'—'}${r.manifest?'':'<br>'+tr('Sin ficha kasaii.json: se muestran solo los datos del catálogo.')}</div></div></div>`}
+/* ───────── Ventana de instalación de un servidor: resumen → instalación (con sus programas) → su configuración ───────── */
+const ins={id:null,phase:null,err:null,app:null,line:'',lines:[]};
+function instRow(){return sto.rows.find(x=>x.id===ins.id)||{}}
+function instOpen(id){if(!sto.rows.some(x=>x.id===id))return;Object.assign(ins,{id,phase:'ask',err:null,app:null,line:''});$('k-inst').classList.add('open');instRender()}
+function instClose(){$('k-inst').classList.remove('open');ins.phase=null;const f=document.getElementById('in-frame');if(f)f.src='about:blank';
+  storeLoad();appsLoad().catch(()=>{});loadMcp().catch(()=>{})}
+function instRender(){
+  const r=instRow(),sh=$('k-inst-sheet'),progs=(r.programs||[]).filter(p=>!p.bundled&&!p.optional).map(p=>p.name);
+  sh.classList.toggle('wide',ins.phase==='setup');
+  const head=`<button type="button" class="btn sm k-x" onclick="instClose()" title="${esc(tr('Cerrar'))}">✕</button><div class="st-top" style="margin-bottom:10px">${stIcon(r,true)}<div><h2>${esc(r.name||'')}</h2><div class="st-meta">${esc(r.ref||r.version||'')}${r.size?' · '+esc(r.size):''}</div></div></div>`;
+  let body='';
+  if(ins.phase==='ask'){const upd=r.installed&&r.update;
+    body=`<p>${esc(r.summary||'')}</p><ul class="in-list"><li>${tr('Se descarga de su repositorio y se instala en tu carpeta IA.')}</li>`+
+      (progs.length?`<li>🔑 ${tr('También instala {p}: el sistema te pedirá la contraseña de administrador.',{p:'<strong>'+esc(progs.join(', '))+'</strong>'})}</li>`:'')+
+      (dlText(r.downloads)?`<li>⬇ ${esc(dlText(r.downloads))}</li>`:'')+
+      (r.needs_setup?`<li>⚙ ${tr('Después se abre aquí mismo su configuración (por ejemplo, para elegir qué descargar).')}</li>`:'')+
+      `</ul><div class="tb-row" style="margin-top:14px"><button type="button" class="btn primary" ${adm.jobRunning||!r.compatible?'disabled':''} onclick="instGo()">${upd?'⬆ '+tr('Actualizar'):'⬇ '+tr('Instalar')}</button><button type="button" class="btn" onclick="instClose()">${tr('Cancelar')}</button>`+
+      (adm.jobRunning?`<span class="tb-hint">${tr('Espera a que termine la tarea en curso.')}</span>`:'')+'</div>'}
+  else if(ins.phase==='run')body=`<div class="wz-prog"><div class="l" id="in-prog-l">${esc(ins.line||tr('Empezando…'))}</div><progress id="in-prog" max="1000"></progress><div class="t" id="in-prog-t"></div></div>`+
+    (progs.length?`<p class="tb-hint">🔑 ${tr('Si aparece una ventana pidiendo la contraseña, es para instalar {p}.',{p:esc(progs.join(', '))})}</p>`:'');
+  else if(ins.phase==='wait')body=`<p><span class="k-wake"><span class="k-spin"></span>${tr('Abriendo la configuración de {n}…',{n:esc(r.name||'')})}</span></p>`;
+  else if(ins.phase==='setup')body=`<iframe id="in-frame" class="in-frame" src="${esc(appUrl(ins.app))}" title="${esc(r.name||'')}"></iframe>
+    <div class="tb-row" style="margin-top:10px"><span class="tb-hint">${tr('Cuando termines, cierra esta ventana. Las descargas siguen aunque la cierres.')}</span><span style="flex:1"></span><button type="button" class="btn primary" onclick="instClose()">${tr('Cerrar')}</button></div>`;
+  else if(ins.phase==='done')body=`<p>✅ ${tr('{n} está instalado. Ya puedes pedírselo a la IA en el chat.',{n:'<strong>'+esc(r.name||'')+'</strong>'})}</p>`+
+    (r.needs_setup?`<p class="tb-hint">${tr('Si necesita configurarse, lo encontrarás en el panel 🧩 de la izquierda.')}</p>`:'')+
+    `<div class="tb-row"><button type="button" class="btn primary" onclick="instClose()">${tr('Cerrar')}</button></div>`;
+  else if(ins.phase==='error')body=`<p class="err">❌ ${esc(ins.err||tr('error'))}</p>${logTail(ins.lines)}<div class="tb-row"><button type="button" class="btn primary" onclick="ins.phase='ask';instRender()">${tr('Reintentar')}</button><button type="button" class="btn" onclick="instClose()">${tr('Cerrar')}</button></div>`;
+  sh.innerHTML=head+body}
+async function instGo(){try{ins.phase='run';ins.lines=[];instRender();await admPost('catalog/install_many',{ids:[ins.id]})}catch(e){ins.phase='error';ins.err=e.message;instRender()}}
+function instJob(j){
+  if(ins.phase!=='run')return;
+  if(j.lines&&j.lines.length){ins.line=j.lines[j.lines.length-1];ins.lines.push(...j.lines);if(ins.lines.length>400)ins.lines.splice(0,ins.lines.length-400)}
+  if(j.state==='running')progPaint(j,$('in-prog'),$('in-prog-l'),$('in-prog-t'),ins.line);
+  if(j.state==='done')instAfter();
+  else if(j.state!=='running'){ins.phase='error';ins.err=j.error||tr('cancelado');instRender()}}
+async function instAfter(){
+  const r=instRow(),key=r.folder;ins.phase='wait';instRender();
+  // el servidor arranca solo tras instalarse; si pide configuración, anuncia su interfaz (setup_url) en mcp.json
+  for(let i=0;i<(r.needs_setup?45:4);i++){
+    if(ins.phase!=='wait')return;
+    let d;try{d=await api('/api/apps')}catch(e){d={}}
+    const a=(d.apps||[]).find(x=>x.key===key);
+    if(a&&a.setup&&a.up){ins.app=a;ins.phase='setup';instRender();return}
+    if(a&&a.setup&&!a.up&&i===3){try{await admPost('mcp/start',{key})}catch(e){}}
+    await new Promise(res=>setTimeout(res,1000))}
+  if(ins.phase==='wait'){ins.phase='done';instRender()}}
 async function storeInstall(ids){
+  if(ids.length===1)return instOpen(ids[0]);
   const rows=ids.map(id=>sto.rows.find(r=>r.id===id)).filter(Boolean);if(!rows.length)return;
   const lines=rows.map(r=>'• '+r.name+' '+(r.ref||'')+(r.size?' ('+r.size+')':''));
   const keys=rows.filter(r=>(r.programs||[]).some(p=>!p.bundled&&!p.optional)).map(r=>r.name);
@@ -2365,7 +2555,7 @@ setInterval(()=>{if(!adm.jobRunning&&(state.open==='top'||!adm.tick||Date.now()-
 """
 
 
-DEFAULT_CSS = r"""/* maple-webui-style: 4 — Edita este fichero y recarga la página. Bórralo para regenerarlo con los valores por defecto. */
+DEFAULT_CSS = r"""/* kasaii-webui-style: 4 — Edita este fichero y recarga la página. Bórralo para regenerarlo con los valores por defecto. */
 :root{--bg:#0f0f10;--bg2:#17171a;--bg3:#1e1e22;--border:#2a2a30;--text:#e8e8ed;--muted:#9a9aa3;
 --accent:#6c8cff;--accent2:#3d5afe;--danger:#ff6b6b;--good:#3dd68c;--warn:#f0b429;--radius:12px;--strip:36px;--hist-w:280px;
 --user-bg:#1a2238;--user-bd:#2a3a60;--ctx-bg:#1a2a1a;--ctx-bd:#2a4a2a;--acc-bg:#141418;--soft:#c8c8d0;--slider-off:#3a3a44;
@@ -2506,7 +2696,7 @@ border:1px solid var(--border);border-radius:8px;background:var(--bg2);color:var
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "MapleWebUI/0.5"
+    server_version = "KASAII-WebUI/0.5"
     def log_message(self, fmt, *args):
         print("[%s] %s" % (self.log_date_time_string(), fmt % args))
     def _send(self, code, body, content_type="text/html; charset=utf-8"):
@@ -2558,7 +2748,7 @@ class Handler(BaseHTTPRequestHandler):
             data = chat_get(path[len("/api/chats/"):])
             self._json(200 if data else 404, data or {"error": "not found"}); return
         if path == "/api/meta":
-            self._json(200, {"maple_url": maple_url(), "model": maple_model(), "admin": admin_api() is not None,
+            self._json(200, {"engine_url": engine_url(), "model": engine_model(), "admin": admin_api() is not None,
                 "ia_dir": str(IA_DIR), "mcp_root": str(MCP_ROOT), "host": HOST, "port": PORT,
                 "lang": lang_info()}); return
         if path == "/api/apps":
@@ -2629,7 +2819,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/admin/"):
             # Cabecera propia: obliga a una comprobación CORS previa que esta WebUI nunca concede,
             # así otra web abierta en el navegador no puede lanzar instalaciones ni descargas.
-            if self.headers.get("X-Maple-Admin") != "1":
+            if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
                 self._json(403, {"error": "forbidden"}); return
             mod = admin_api()
             if mod is None:
@@ -2641,7 +2831,7 @@ class Handler(BaseHTTPRequestHandler):
             code, obj = mod.handle("POST", path, parse_qs(parsed.query), body if isinstance(body, dict) else {})
             self._json(code, obj); return
         if path == "/api/lang":
-            if self.headers.get("X-Maple-Admin") != "1":
+            if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
                 self._json(403, {"error": "forbidden"}); return
             try:
                 body = json.loads(raw.decode() or "{}")
@@ -2651,7 +2841,7 @@ class Handler(BaseHTTPRequestHandler):
             if value != "auto" and value not in UI_LANGS:
                 self._json(400, {"error": "invalid language"}); return
             mod = admin_api()
-            if mod is not None and (IA_DIR / "maple_config.json").exists():
+            if mod is not None and (IA_DIR / "kasaii_config.json").exists():
                 code, obj = mod.handle("POST", "/api/admin/language", {}, {"language": value})
                 self._json(code, obj); return
             try:
@@ -2747,7 +2937,7 @@ def main():
         import webbrowser
         threading.Timer(0.8, lambda: webbrowser.open(f"http://{HOST}:{PORT}")).start()
     print(f"KASAII WebUI → http://{HOST}:{PORT}")
-    print(f"  Maple API: {maple_url()}  (modelo: {maple_model()})")
+    print(f"  Maple API: {engine_url()}  (modelo: {engine_model()})")
     print(f"  MCP root:  {MCP_ROOT}")
     print(f"  Datos:     {DATA_DIR}  (chats/, style.css)")
     for a in mcp_apps(probe=False):

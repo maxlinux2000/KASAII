@@ -3,8 +3,12 @@
 ## Hecho en 2.7.0
 - [x] Barra de progreso en la cabecera mientras corre una tarea; «Arrancar KASAII» informa de sus pasos reales
       (cada servidor MCP y el motor hasta que el modelo está cargado, como mucho 2 min).
-- [x] Cartel de bienvenida (una sola vez, cuando motor + modelo funcionan y no hay servidores MCP): recomendados
-      marcados, opcionales y extra sin marcar, instalación en cola.
+- [x] Asistente de primeros pasos (sustituye al cartel de bienvenida): idioma con banderas → modelo ternario (con
+      motor y barra de progreso; no se sigue hasta que termine) → servidores sin configuración (recomendados y
+      opcionales marcados; los extra, solo en la Tienda) → fin con la Tienda. Tarjetas deslizantes, «Atrás»/«Siguiente».
+- [x] Tienda: ventana de instalación por servidor (resumen → progreso → su configuración incrustada si tiene
+      `setup_url`), refresco de la tienda al cerrarla, programas del sistema en la misma cola, `needs_setup` en el
+      catálogo (Wikipedia, Mapas).
 - [x] Tienda: portada por grupos (`tier`), categorías, buscador, fichas leídas del `kasaii.json` de cada repositorio
       (icono, capturas, herramientas con ejemplos, requisitos, permisos), imágenes con caché, cola de instalación,
       pestaña 🧠 Modelos.
@@ -16,12 +20,40 @@
       RAM, historial corto para el revisor, veredicto `APROBADO`/`CAMBIOS`, burbujas opuestas con colores,
       separadores de ronda, insignias y «Parar». El modelo del revisor se descarga solo al usarlo.
 - [x] Flujo `packages.yml`: AppImage, `.dmg` (arm64 y x64) e instalador de Windows con Python incluido (sin firma).
+- [x] `tools/build-appimage.sh` (local y en `packages.yml`): la primera vez instala en `~/IA/app/runtime` + lanzador
+  `~/IA/app/kasaii`; después solo lanza. Sin compilador, motor con binarios oficiales. Guía: `docs/appimage.md`.
+- [x] Nombres genéricos (Maple es solo un modelo): paquete `maple_ai` → `kasaii` (`python -m kasaii`),
+      `maple_config.json` → `kasaii_config.json`, `maple_launch.py` → `kasaii_launch.py`, `MapleError` → `KasaiiError`,
+      variables `MAPLE_*` → `KASAII_*`, cabecera `X-Kasaii-Admin`. Fuera `maple.sh`, `maple.cmd` e
+      `install_maple_ai.sh`. Compatibilidad: se leen las variables `MAPLE_*`, se renombran la configuración y el
+      marcador, se borra la copia vieja de `IA_DIR/app` y los iconos se rehacen solos si apuntan a otro lanzador.
+- [x] AppImage: lanzador `~/IA/app/kasaii-launcher`, programa en `runtime/app`, identificador de compilación
+      (`usr/BUILD`): la misma versión con otra compilación se reinstala.
+- [x] Descargas con velocidad y tiempo restante (media de 8 s), en la WebUI, el asistente y la terminal.
+- [x] Puerto del motor ocupado: si es un `llama-server` lanzado desde `IA_DIR`, se cierra; si es otro programa, el
+      error dice cuál y su PID (Linux `/proc`, macOS `lsof`, Windows `netstat`).
+- [x] Motor en los paquetes (AppImage, .app, Windows): binarios oficiales por defecto; compilar es opcional. Si la
+      compilación automática falla, se instalan los binarios oficiales (plan B).
+- [x] Registro de tareas en `IA_DIR/logs/tareas.log` (rota a 4 MiB); los errores del asistente y de la ventana de
+      instalación muestran las últimas líneas y la ruta del registro completo.
+- [x] WebUI huérfana (se borró `IA_DIR` o su PID con ella abierta): al reiniciar se busca por el puerto; si es de
+      KASAII para esa carpeta, se le pide que lo pare todo y se cierra. Antes seguía sirviendo la versión vieja.
+- [x] llama.cpp v1.x (desde el 13-11-2026): las versiones estables no traen binarios, solo `nightly-tag.txt` con su
+      compilación bNNNN. KASAII la sigue (v1.2.0 → b13368); si no, la bNNNN más reciente con paquetes.
+- [x] Binarios oficiales en Linux: si falta una biblioteca conocida (libgomp1, libssl3, libcurl4), se instala con
+      contraseña y se reintenta.
+- [x] `downloads` en `kasaii.json`: modelos que declara un servidor, descargados por KASAII en la cola de instalación
+      (barra, reanudación, tamaño y sha256, solo https, destino dentro de `{models}` o `{target}`). Contrato actualizado.
+- [x] Nada viejo en marcha: `kasaii shutdown` cierra también lo que quedó suelto de esta carpeta IA (WebUI, motores,
+      servidores MCP; por línea de órdenes y, en Linux, por carpeta de trabajo sin terminal). Se hace en la primera
+      ejecución, al reiniciar por versión nueva, en el AppImage antes de instalar/actualizar y en el instalador de
+      Windows antes de copiar ficheros.
 - [x] `KASAII_PYTHON` y `KASAII_LLAMA_SERVER` en el entorno de los servidores MCP y sus instaladores.
 
 ## Modos de trabajo (prompts de sistema por tarea)
 
 Un modo = instrucciones de sistema + las herramientas que usa. Mismo formato que las recetas de debate: un JSON
-por modo (`maple_ai/modos/*.json` incluidos, `IA_DIR/modos/*.json` del usuario), instalables desde la tienda más
+por modo (`kasaii/modos/*.json` incluidos, `IA_DIR/modos/*.json` del usuario), instalables desde la tienda más
 adelante.
 
 ```json
@@ -75,8 +107,20 @@ lo que añadas de tu conocimiento, márcalo «(fuera del documento)».
 ## Pendiente
 - [ ] Probar en equipos reales: velocidad de Nemotron en CPU, si llama bien a las herramientas MCP, y el debate
       completo con los modelos de verdad (aquí solo se probó con un motor simulado).
+- [ ] macOS Intel: la b13368 ya no trae `llama-…-bin-macos-x64`; KASAII cae en la última bNNNN que lo tenga.
+      Revisar si llama.cpp dejó de publicarlo y qué hacer (compilar en `packages.yml`, o solo Apple Silicon).
+- [x] mcp-rag v0.15.0 en el catálogo (con `downloads`); Windows: `-Target … -Yes -NoModels` (antes `-TargetDir`, que no
+      existe en su install.ps1).
+- [ ] mcp-rag: añadir `size` y `sha256` a su bloque `downloads`. Si se descarga solo al arrancar (sin KASAII), KASAII no ve ese progreso.
+- [x] mcp-rag (v0.15.0): declarar bge-m3 en `downloads` (con su tamaño y sha256 reales) y que su instalador no lo descargue
+      cuando lo lanza KASAII (`KASAII=1`); entonces puede quitarse `setup_url` si solo servía para eso.
+- [ ] Contrato MCP: documentar `"setup": true` en `kasaii.json` (lo usa el asistente y la ventana de instalación).
+- [ ] AppImage: ya probado en Debian 13; falta probarlo en otra distro (Ubuntu 22.04/24.04, Fedora) y la
+  actualización con un AppImage más nuevo.
+- [ ] Probar el asistente de primeros pasos con descargas reales (Maple y motor) en una instalación limpia.
 - [ ] Primera ejecución de `packages.yml` al publicar `v2.7.0`: revisar los tres paquetes en sus sistemas.
-- [ ] Comprobar en un Windows real la instalación desde el catálogo de Calculadora, RAG y Mapas (`-Target` / `-TargetDir`).
+- [ ] Probar en macOS y Windows reales la instalación desde el catálogo de todos los servidores (Wikipedia, Calculadora,
+      RAG, Mapas, Office, Transcripción de YouTube): hasta ahora solo se han probado en Linux.
 - [ ] Decidir la firma: certificado de firma de código para Windows; Apple Developer Program (99 USD/año) para
       firmar y notarizar en macOS.
 - [ ] Debate: que el usuario pueda escribir en mitad del debate (tercer participante).
@@ -86,3 +130,7 @@ lo que añadas de tu conocimiento, márcalo «(fuera del documento)».
       (`"apt": ["tesseract-ocr"]`, `"apt": ["ocrmypdf"]`) y enlaces de descarga, para que KASAII pueda instalarlos.
 - [ ] Más modelos en el catálogo si hacen falta (p. ej. Bonsai 2.5 27B Q2_0 como revisor para equipos con GPU o
       Apple Silicon; Qwen3-Coder 30B-A3B para una receta de revisión de código).
+
+## Decisiones
+- mcp-sandbox (contenedor Linux con internet para la IA) **no entra en la tienda**: al usuario de casa u oficina
+  no le sirve y no sabría qué hacer con él, y quien programa no lo necesita. Tampoco se menciona en la interfaz.

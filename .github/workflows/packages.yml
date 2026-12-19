@@ -1,5 +1,5 @@
 # Paquetes listos para usar, con su propio Python (el usuario no necesita instalar nada):
-#   · Linux:   KASAII-x86_64.AppImage
+#   · Linux:   KASAII-<versión>-x86_64.AppImage (tools/build-appimage.sh)
 #   · macOS:   KASAII-macOS-arm64.dmg (Apple Silicon) y KASAII-macOS-x64.dmg (Intel)
 #   · Windows: KASAII-Setup-x64.exe (sin permisos de administrador; se instala en la carpeta del usuario)
 # Se adjuntan a la release de cada etiqueta vX.Y.Z (la misma que crea release.yml).
@@ -25,44 +25,11 @@ jobs:
     runs-on: ubuntu-22.04       # glibc 2.35: el AppImage funciona en distribuciones de 2022 en adelante
     steps:
       - uses: actions/checkout@v4
-      - name: Python incluido (python-build-standalone)
-        env: {GH_TOKEN: "${{ github.token }}"}
-        run: |
-          url=$(gh api repos/astral-sh/python-build-standalone/releases/latest --jq \
-            '[.assets[].browser_download_url | select(test("cpython-'"$PY_VERSION"'\\.[0-9]+\\+[0-9]+-x86_64-unknown-linux-gnu-install_only\\.tar\\.gz$"))][0]')
-          echo "$url"; curl -fsSL "$url" -o py.tgz
-          mkdir -p AppDir/usr && tar -xzf py.tgz -C AppDir/usr   # → AppDir/usr/python
-      - name: AppDir
-        run: |
-          mkdir -p AppDir/usr/kasaii
-          git archive HEAD maple_ai webui | tar -x -C AppDir/usr/kasaii
-          cp brand/icon-512.png AppDir/kasaii.png
-          cat > AppDir/kasaii.desktop <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=KASAII
-          Comment=Tu IA en casa
-          Exec=AppRun
-          Icon=kasaii
-          Categories=Utility;
-          Terminal=false
-          EOF
-          cat > AppDir/AppRun <<'EOF'
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          export PYTHONPATH="$HERE/usr/kasaii" KASAII_PACKAGED=1 PYTHONNOUSERSITE=1
-          exec "$HERE/usr/python/bin/python3" -m maple_ai "$@"
-          EOF
-          sed -i 's/^          //' AppDir/kasaii.desktop AppDir/AppRun
-          chmod +x AppDir/AppRun
-          AppDir/AppRun --help >/dev/null    # el paquete arranca
-      - name: AppImage
-        run: |
-          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir KASAII-x86_64.AppImage
+      - name: AppImage (el mismo script que se usa en local)
+        env: {GH_TOKEN: "${{ github.token }}", PY_SERIES: "${{ env.PY_VERSION }}"}
+        run: tools/build-appimage.sh dist
       - uses: actions/upload-artifact@v4
-        with: {name: linux, path: KASAII-x86_64.AppImage}
+        with: {name: linux, path: dist/*.AppImage}
 
   macos:
     strategy:
@@ -85,13 +52,13 @@ jobs:
           APP=dist/KASAII.app; R=$APP/Contents/Resources
           mkdir -p "$APP/Contents/MacOS" "$R/kasaii"
           tar -xzf py.tgz -C "$R"                                   # → Resources/python
-          git archive HEAD maple_ai webui | tar -x -C "$R/kasaii"
-          V=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)',open('maple_ai/__init__.py').read()).group(1))")
+          git archive HEAD kasaii webui | tar -x -C "$R/kasaii"
+          V=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)',open('kasaii/__init__.py').read()).group(1))")
           cat > "$APP/Contents/MacOS/KASAII" <<'EOF'
           #!/bin/sh
           R="$(cd "$(dirname "$0")/../Resources" && pwd)"
           export PYTHONPATH="$R/kasaii" KASAII_PACKAGED=1 PYTHONNOUSERSITE=1
-          exec "$R/python/bin/python3" -m maple_ai "$@"
+          exec "$R/python/bin/python3" -m kasaii "$@"
           EOF
           sed -i '' 's/^          //' "$APP/Contents/MacOS/KASAII"; chmod +x "$APP/Contents/MacOS/KASAII"
           cat > "$APP/Contents/Info.plist" <<EOF
@@ -136,14 +103,14 @@ jobs:
       - name: Programa
         shell: bash
         run: |
-          mkdir -p dist/kasaii && git archive HEAD maple_ai webui | tar -x -C dist/kasaii
+          mkdir -p dist/kasaii && git archive HEAD kasaii webui | tar -x -C dist/kasaii
           cp brand/favicon.ico dist/kasaii.ico
-          printf '@echo off\r\nset KASAII_PACKAGED=1\r\n"%%~dp0python\\python.exe" -m maple_ai %%*\r\n' > dist/kasaii.cmd
-          KASAII_PACKAGED=1 dist/python/python.exe -m maple_ai --help >/dev/null    # el paquete arranca
+          printf '@echo off\r\nset KASAII_PACKAGED=1\r\n"%%~dp0python\\python.exe" -m kasaii %%*\r\n' > dist/kasaii.cmd
+          KASAII_PACKAGED=1 dist/python/python.exe -m kasaii --help >/dev/null    # el paquete arranca
       - name: Instalador (Inno Setup)
         shell: pwsh
         run: |
-          $v = (Select-String -Path maple_ai\__init__.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $v = (Select-String -Path kasaii\__init__.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           @"
           [Setup]
           AppName=KASAII
@@ -168,12 +135,22 @@ jobs:
           [Files]
           Source: "dist\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
           [Icons]
-          Name: "{group}\KASAII"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m maple_ai open"; WorkingDir: "{app}"; IconFilename: "{app}\kasaii.ico"
-          Name: "{userdesktop}\KASAII"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m maple_ai open"; WorkingDir: "{app}"; IconFilename: "{app}\kasaii.ico"
+          Name: "{group}\KASAII"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m kasaii open"; WorkingDir: "{app}"; IconFilename: "{app}\kasaii.ico"
+          Name: "{userdesktop}\KASAII"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m kasaii open"; WorkingDir: "{app}"; IconFilename: "{app}\kasaii.ico"
           [Registry]
           Root: HKCU; Subkey: "Environment"; ValueType: string; ValueName: "KASAII_PACKAGED"; ValueData: "1"; Flags: uninsdeletevalue
           [Run]
-          Filename: "{app}\python\pythonw.exe"; Parameters: "-m maple_ai open"; WorkingDir: "{app}"; Description: "KASAII"; Flags: postinstall nowait skipifsilent
+          Filename: "{app}\python\pythonw.exe"; Parameters: "-m kasaii open"; WorkingDir: "{app}"; Description: "KASAII"; Flags: postinstall nowait skipifsilent
+          [Code]
+          // Antes de copiar ficheros: cierra lo que siga en marcha de KASAII (WebUI y servidores MCP con el Python de
+          // {app}, y los llama-server de %USERPROFILE%\IA). Si no, Windows no deja sustituir ficheros en uso.
+          function PrepareToInstall(var NeedsRestart: Boolean): String;
+          var R: Integer; Ps: String;
+          begin
+            Ps := 'Get-CimInstance Win32_Process | Where-Object { (`$_.ExecutablePath -like ''' + ExpandConstant('{app}') + '\*'') -or (`$_.CommandLine -like ''*\IA\webui\app.py*'') -or ((`$_.Name -like ''llama-server*'') -and (`$_.CommandLine -like ''*\IA\*'')) } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue }';
+            Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Ps + '"', '', SW_HIDE, ewWaitUntilTerminated, R);
+            Result := '';
+          end;
           "@ | Set-Content kasaii.iss -Encoding UTF8
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" kasaii.iss
       - uses: actions/upload-artifact@v4

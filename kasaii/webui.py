@@ -2,10 +2,11 @@
 
 La WebUI solo usa la biblioteca estándar (Python 3.10+), así que se ejecuta con el
 mismo Python que KASAII: no hace falta venv. Lee la URL y el modelo del motor
-directamente de IA_DIR/maple_config.json; webui.env solo guarda lo propio de la WebUI.
+directamente de IA_DIR/kasaii_config.json; webui.env solo guarda lo propio de la WebUI.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -20,17 +21,17 @@ from typing import Optional
 from .i18n import _
 from . import service
 from .config import IS_WINDOWS, PKG_DIR, Paths
-from .util import MapleError, Reporter, kill_pid, pid_alive, process_cmdline
+from .util import KasaiiError, Reporter, kill_pid, pid_alive, port_owner, process_cmdline, process_cmdline_full
 
 DEFAULT_PORT = 9999
 HOST = "127.0.0.1"
 MIN_PY = (3, 10)
-# Lo que el instalador antiguo escribía por defecto en webui.env: ahora sale de maple_config.json
+# Lo que el instalador antiguo escribía por defecto en webui.env: ahora sale de kasaii_config.json
 _OLD_DEFAULTS = {"MAPLE_URL": "http://127.0.0.1:10000/v1", "MAPLE_MODEL": "maple-preview"}
 
 
 def source_dir() -> Optional[Path]:
-    """Carpeta webui/ que acompaña a este programa (junto a maple_ai/, o dentro del AppImage)."""
+    """Carpeta webui/ que acompaña a este programa (junto a kasaii/, o dentro del AppImage)."""
     for d in (PKG_DIR.parent / "webui", Path(os.environ.get("APPDIR", "/nonexistent")) / "webui"):
         if (d / "app.py").is_file():
             return d
@@ -84,13 +85,13 @@ def url(paths: Paths) -> str:
 
 
 def _write_default_env(paths: Paths) -> None:
-    paths.webui_env.write_text(f"""# Maple WebUI — configuración (CLAVE=valor). Las variables de entorno reales tienen prioridad.
+    paths.webui_env.write_text(f"""# KASAII WebUI — configuración (CLAVE=valor). Las variables de entorno reales tienen prioridad.
 # Tras editar, reinicia la WebUI (kasaii webui restart, o desde la ventana de KASAII).
 #
 # La URL de la API y el modelo se toman solos de {paths.config.name}
 # (puerto del motor y modelo activo). Descomenta solo para forzar otro servidor:
-# MAPLE_URL=http://127.0.0.1:10000/v1
-# MAPLE_MODEL=maple-preview
+# KASAII_URL=http://127.0.0.1:10000/v1
+# KASAII_MODEL=maple-preview
 IA_DIR={paths.base}
 WEBUI_PORT={DEFAULT_PORT}
 # WEBUI_ALLOWED_HOSTS=mi-equipo.local
@@ -105,7 +106,7 @@ def _migrate_env(paths: Paths, rep: Reporter) -> None:
         if env.get(k) == default:
             lines = paths.webui_env.read_text(encoding="utf-8-sig").splitlines()
             rx = re.compile(rf"^\s*{k}\s*=")
-            lines = [f"# {ln.strip()}   (ya no hace falta: se toma de maple_config.json)" if rx.match(ln) else ln
+            lines = [f"# {ln.strip()}   (ya no hace falta: se toma de kasaii_config.json)" if rx.match(ln) else ln
                      for ln in lines]
             paths.webui_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
             rep.log(_('webui.env: {k} ahora sigue al motor (antes fijo a {default})', k=k, default=default))
@@ -116,7 +117,7 @@ def _migrate_env(paths: Paths, rep: Reporter) -> None:
 def older_than_installed(paths: Paths) -> bool:
     """¿Este programa es más viejo que el KASAII instalado en IA_DIR/app? (p. ej. tras actualizar desde la WebUI)."""
     from . import versioning
-    return versioning.newer(versioning.of_package(paths.app / "maple_ai"), versioning.current())
+    return versioning.newer(versioning.of_package(paths.app / "kasaii"), versioning.current())
 
 
 def installed(paths: Paths) -> bool:
@@ -125,7 +126,7 @@ def installed(paths: Paths) -> bool:
 
 def check_python() -> None:
     if sys.version_info < MIN_PY:
-        raise MapleError(_('La WebUI necesita Python {v}.{v2} o superior (este es {v3}).', v=MIN_PY[0], v2=MIN_PY[1], v3=sys.version.split()[0]))
+        raise KasaiiError(_('La WebUI necesita Python {v}.{v2} o superior (este es {v3}).', v=MIN_PY[0], v2=MIN_PY[1], v3=sys.version.split()[0]))
 
 
 def same_files(paths: Paths, src: Path) -> bool:
@@ -146,7 +147,7 @@ def install(paths: Paths, rep: Reporter, src: Optional[Path] = None, force: bool
     src: carpeta webui/ de otra versión (al actualizar KASAII); por defecto, la que acompaña a este programa."""
     check_python()
     if src is None:
-        service.install_app_copy(paths, rep)   # la WebUI carga la gestión (maple_ai) desde IA_DIR/app
+        service.install_app_copy(paths, rep)   # la WebUI carga la gestión (kasaii) desde IA_DIR/app
         if not force and older_than_installed(paths):
             if installed(paths):
                 rep.log(_('La WebUI de {webui} es de un KASAII más nuevo: no se toca.', webui=paths.webui))
@@ -156,7 +157,7 @@ def install(paths: Paths, rep: Reporter, src: Optional[Path] = None, force: bool
         if installed(paths):
             rep.log(_('WebUI ya instalada en {webui} (no hay versión nueva junto al programa).', webui=paths.webui))
             return
-        raise MapleError(_("No encuentro la carpeta webui/ junto al programa."))
+        raise KasaiiError(_("No encuentro la carpeta webui/ junto al programa."))
     rep.step(_('Instalando la WebUI en {webui}', webui=paths.webui))
     paths.webui.mkdir(parents=True, exist_ok=True)
     if not (src / "app.py").resolve() == paths.webui_app.resolve():
@@ -235,7 +236,7 @@ def start(paths: Paths, rep: Reporter) -> None:
         rep.log(_('La WebUI ya está en marcha: {url}', url=url(paths)))
         return
     if _port_busy(port(paths)):
-        raise MapleError(_('El puerto {port} lo usa otro programa. Cambia WEBUI_PORT en {webui_env}.', port=port(paths), webui_env=paths.webui_env))
+        raise KasaiiError(_('El puerto {port} lo usa otro programa. Cambia WEBUI_PORT en {webui_env}.', port=port(paths), webui_env=paths.webui_env))
     paths.ensure()
     kw: dict = {"creationflags": 0x08000000 | 0x00000200} if IS_WINDOWS else {"start_new_session": True}
     p = subprocess.Popen([sys.executable, str(paths.webui_app)], cwd=str(paths.webui),
@@ -245,10 +246,44 @@ def start(paths: Paths, rep: Reporter) -> None:
     for _i in range(20):
         time.sleep(0.25)
         if p.poll() is not None:
-            raise MapleError(_("La WebUI se cerró al arrancar. Registro:") + "\n" + tail_log(paths))
+            raise KasaiiError(_("La WebUI se cerró al arrancar. Registro:") + "\n" + tail_log(paths))
         if health(paths, timeout=0.5):
             break
     rep.log(_('✅ WebUI en {url}', url=url(paths)))
+
+
+def _orphan_pid(paths: Paths) -> Optional[int]:
+    """WebUI de KASAII para esta carpeta IA que sigue abierta sin su PID (se borró IA_DIR/run, o la arrancó otra
+    versión): la que escucha en el puerto, si su línea de órdenes o su /api/meta apuntan a este IA_DIR."""
+    if not health(paths):
+        return None
+    pid = port_owner(port(paths))
+    if not pid:
+        return None
+    cmd = process_cmdline_full(pid)
+    if "app.py" not in cmd:
+        return None
+    if str(paths.base) in cmd:
+        return pid
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{url(paths)}/api/meta", timeout=2) as r:
+            if json.loads(r.read().decode("utf-8")).get("ia_dir") == str(paths.base):
+                return pid
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _ask_shutdown(paths: Paths) -> None:
+    """Pide a la WebUI que lo pare todo (motor, revisor, servidores MCP) antes de cerrarla."""
+    req = urllib.request.Request(f"{url(paths)}/api/admin/shutdown", data=b"{}", method="POST", headers={
+        "Content-Type": "application/json", "Origin": url(paths),
+        "X-Kasaii-Admin": "1", "X-Maple-Admin": "1"})            # X-Maple-Admin: versiones hasta 2.7.0
+    try:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20).read()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def stop(paths: Paths, rep: Reporter) -> bool:
@@ -258,7 +293,23 @@ def stop(paths: Paths, rep: Reporter) -> bool:
         rep.log(_('Deteniendo la WebUI (PID {pid})', pid=pid))
         kill_pid(pid)
         stopped = True
+    else:
+        orphan = _orphan_pid(paths)
+        if orphan:
+            rep.log(_("Se cierra una WebUI de KASAII que seguía abierta sin registro (PID {pid}).", pid=orphan))
+            _ask_shutdown(paths)
+            for _i in range(20):
+                if not pid_alive(orphan):
+                    break
+                time.sleep(0.25)
+            kill_pid(orphan)
+            stopped = True
     paths.webui_pid.unlink(missing_ok=True)
+    if stopped:
+        for _i in range(40):                     # espera a que el puerto quede libre para la nueva
+            if not _port_busy(port(paths)):
+                break
+            time.sleep(0.25)
     return stopped
 
 
@@ -266,7 +317,7 @@ def run_foreground(paths: Paths, log: Optional[Path] = None) -> int:
     """Modo servicio: el proceso es la propia WebUI."""
     check_python()
     if not installed(paths):
-        raise MapleError(_('La WebUI no está instalada en {webui}.', webui=paths.webui))
+        raise KasaiiError(_('La WebUI no está instalada en {webui}.', webui=paths.webui))
     paths.ensure()
     env = _env(paths, log)
     args = [sys.executable, str(paths.webui_app)]

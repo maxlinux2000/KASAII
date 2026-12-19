@@ -1,6 +1,6 @@
 """Agente revisor: recetas de debate y los motores de cada papel.
 
-Una receta (maple_ai/debates/*.json o IA_DIR/debates/*.json) dice qué modelo hace cada papel, sus
+Una receta (kasaii/debates/*.json o IA_DIR/debates/*.json) dice qué modelo hace cada papel, sus
 instrucciones, qué herramientas puede usar, cuántas rondas hay y qué palabra cierra el bucle.
 La conversación (turnos, herramientas MCP, burbujas) la lleva la WebUI; aquí se decide qué motor
 habla en cada turno:
@@ -22,7 +22,7 @@ from typing import Iterator, Optional
 from .i18n import _
 from . import i18n, models, server
 from .config import PKG_DIR, Paths, load_config, settings
-from .util import MapleError, Reporter, ram_total_bytes
+from .util import KasaiiError, Reporter, ram_total_bytes
 
 BUNDLED_DIR = PKG_DIR / "debates"
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
@@ -94,7 +94,7 @@ def recipe(paths: Paths, rid: str) -> dict:
     for r in recipes(paths):
         if r["id"] == rid:
             return r
-    raise MapleError(_("No hay ninguna receta de debate «{rid}».", rid=rid))
+    raise KasaiiError(_("No hay ninguna receta de debate «{rid}».", rid=rid))
 
 
 def localized(r: dict) -> dict:
@@ -133,7 +133,7 @@ def plan(paths: Paths, cfg: dict, rid: str) -> dict:
     for k, role in r["roles"].items():
         try:
             ref = role_ref(paths, cfg, role)
-        except MapleError as e:
+        except KasaiiError as e:
             roles[k] = {**role, "model_id": role["model"], "model_label": role["model"], "present": False, "error": str(e)}
             missing.append({"role": k, "model_id": role["model"], "error": str(e)})
             continue
@@ -187,7 +187,7 @@ def _free_port(host: str, start: int) -> int:
     for p in range(start, start + 20):
         if not server.port_in_use(host, p):
             return p
-    raise MapleError(_("No hay ningún puerto libre para el segundo motor."))
+    raise KasaiiError(_("No hay ningún puerto libre para el segundo motor."))
 
 
 def _wait(s, port: int, label: str, t0: float, timeout: float = 600) -> Iterator[dict]:
@@ -203,7 +203,7 @@ def _wait(s, port: int, label: str, t0: float, timeout: float = 600) -> Iterator
             last = el
             yield {"type": "loading", "text": _("Cargando {label} en memoria… {s} s", label=label, s=f"{el:.0f}")}
         time.sleep(0.5)
-    raise MapleError(_("{label} no respondió en {s} s. Mira su registro.", label=label, s=f"{timeout:.0f}"))
+    raise KasaiiError(_("{label} no respondió en {s} s. Mira su registro.", label=label, s=f"{timeout:.0f}"))
 
 
 def ensure(paths: Paths, model_id: str, mode: str) -> Iterator[dict]:

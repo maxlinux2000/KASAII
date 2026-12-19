@@ -6,12 +6,13 @@ Los servicios de versiones anteriores se detectan y desactivan en legacy.py.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
 
 from .i18n import _
-from .config import IS_LINUX, IS_WINDOWS, PKG_DIR, Paths, running_from_appimage
+from .config import IS_LINUX, IS_WINDOWS, PKG_DIR, Paths, packaged_launcher, running_from_appimage
 from .util import Reporter, check_run, privileged
 
 LEGACY_UNIT = Path("/etc/systemd/system/maple-server.service")
@@ -24,9 +25,10 @@ def install_app_copy(paths: Paths, rep: Reporter, source: Path | None = None, fo
     """Copia el paquete a IA_DIR/app (lo usan los iconos), sin cambiar una versión más nueva por otra más vieja."""
     from . import versioning
     src_pkg = Path(source) if source else PKG_DIR
-    if running_from_appimage() or (str(paths.app) in _copied and not force):
+    # el AppImage instala su propio Python y su código en IA_DIR/app/runtime: no hace falta otra copia
+    if packaged_launcher() or running_from_appimage() or (str(paths.app) in _copied and not force):
         return
-    dest = paths.app / "maple_ai"
+    dest = paths.app / "kasaii"
     if src_pkg.resolve() == dest.resolve():
         return
     have, mine = versioning.of_package(dest), versioning.of_package(src_pkg)
@@ -35,18 +37,21 @@ def install_app_copy(paths: Paths, rep: Reporter, source: Path | None = None, fo
         _copied.add(str(paths.app))
         return
     PKG = src_pkg
-    tmp = paths.app / ".maple_ai.tmp"
+    tmp = paths.app / ".kasaii.tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     shutil.copytree(PKG, tmp, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.rmtree(dest, ignore_errors=True)
     tmp.rename(dest)
-    launcher = paths.app / "maple_launch.py"
+    # hasta 2.7.0 el paquete se llamaba maple_ai y el lanzador maple_launch.py
+    shutil.rmtree(paths.app / "maple_ai", ignore_errors=True)
+    (paths.app / "maple_launch.py").unlink(missing_ok=True)
+    launcher = paths.app / "kasaii_launch.py"
     launcher.write_text(
         "# Generado por KASAII: lanzador estable (lo usan los iconos de escritorio y menú)\n"
         "import os, sys\n"
         "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
         f"os.environ.setdefault('IA_DIR', {str(paths.base)!r})\n"
-        "from maple_ai.cli import main\n"
+        "from kasaii.cli import main\n"
         "sys.exit(main())\n", encoding="utf-8")
     _copied.add(str(paths.app))
     rep.log(_('Programa copiado a {app}', app=paths.app))
@@ -64,12 +69,75 @@ def _python(windowless: bool = False) -> str:
     return str(exe)
 
 
+# programas del usuario que pueden estar «dentro» de una carpeta de IA/MCP sin ser de KASAII: nunca se cierran
+_INTERACTIVE = {"bash", "sh", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nano", "vim", "vi", "nvim", "emacs",
+                "less", "more", "mc", "tmux", "screen", "ssh", "su", "sudo", "login", "code", "gedit", "kate", "nautilus",
+                "dolphin", "thunar", "nemo", "git", "top", "htop"}
+
+
+def stale_processes(paths: Paths) -> list[tuple[int, str]]:
+    """Procesos de KASAII de esta carpeta IA: la WebUI, los llama-server y los servidores MCP (por su línea de
+    órdenes o, en Linux, por su carpeta de trabajo). Nunca el proceso actual ni sus padres."""
+    from .util import list_processes
+    norm = lambda s: s.replace("\\", "/").lower() if IS_WINDOWS else s
+    base = norm(str(paths.base)).rstrip("/") + "/"
+    webui_app = base + "webui/app.py"
+    mcp = base + "mcp/" if IS_WINDOWS else base + "MCP/"
+    mine = {os.getpid()}
+    try:
+        mine.add(os.getppid())
+    except OSError:
+        pass
+    found = []
+    for pid, cmd, cwd in list_processes():
+        if pid in mine:
+            continue
+        c, w = norm(cmd), norm(cwd).rstrip("/") + "/"
+        exe = os.path.basename(cmd.split()[0]).lower() if cmd.split() else ""
+        by_cwd = cwd and w.startswith(mcp) and w != mcp and exe.lstrip("-") not in _INTERACTIVE
+        if webui_app in c or ("llama-server" in c.lower() and base in c) or mcp in c or by_cwd:
+            found.append((pid, cmd))
+    return found
+
+
+def stop_stale(paths: Paths, rep: Reporter) -> int:
+    """Para todo lo que quede en marcha de KASAII en esta carpeta IA (de una versión anterior, de una carpeta IA
+    borrada o de una ventana cerrada sin «Apagar»). Primero se lo pide a la WebUI; lo que quede, se termina."""
+    from . import webui
+    from .util import kill_pid, pid_alive
+    import time
+    if webui.health(paths):
+        webui._ask_shutdown(paths)
+        time.sleep(1.5)
+    procs = stale_processes(paths)
+    for pid, cmd in procs:
+        rep.log(_("Se cierra un proceso de KASAII que seguía en marcha (PID {pid}): {cmd}", pid=pid, cmd=cmd[:120]))
+        try:
+            kill_pid(pid, timeout=8, tree=True)
+        except Exception:  # noqa: BLE001
+            pass
+    for pid, _cmd in procs:
+        for _i in range(20):
+            if not pid_alive(pid):
+                break
+            time.sleep(0.25)
+    for f in (paths.webui_pid, paths.pidfile, paths.run / "aux.pid"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return len(procs)
+
+
 def launch_command(paths: Paths, *args: str, windowless: bool = False) -> list[str]:
     """Orden para ejecutar este programa desde fuera (servicio, acceso directo...)."""
+    launcher = packaged_launcher()
+    if launcher:
+        return [launcher, *args]
     appimage = running_from_appimage()
     if appimage:
         return [appimage, *args]
-    return [_python(windowless), str(paths.app / "maple_launch.py"), *args]
+    return [_python(windowless), str(paths.app / "kasaii_launch.py"), *args]
 
 
 # ----------------------------------------------------------------------------- instalación antigua (bash)

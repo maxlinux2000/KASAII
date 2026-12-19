@@ -12,10 +12,11 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
+from . import __version__
 from .i18n import _
-from .util import NO_WINDOW, Cancelled, MapleError, Reporter, which
+from .util import NO_WINDOW, Cancelled, KasaiiError, Reporter, which
 
-USER_AGENT = "maple-ai/2.0 (+llama.cpp launcher)"
+USER_AGENT = f"KASAII/{__version__} (+llama.cpp launcher)"
 CHUNK = 1024 * 1024
 
 
@@ -69,9 +70,9 @@ def fetch_json(url: str, timeout: float = 30):
         if e.code in (401, 403, 404) and _uses_gh_token(url):
             _drop_gh_token()
             return fetch_json(url, timeout)
-        raise MapleError(_('HTTP {code} al consultar {url}', code=e.code, url=url))
+        raise KasaiiError(_('HTTP {code} al consultar {url}', code=e.code, url=url))
     except urllib.error.URLError as e:
-        raise MapleError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
+        raise KasaiiError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
 
 
 def fetch_bytes(url: str, timeout: float = 30, max_bytes: int = 5 << 20) -> tuple[bytes, str]:
@@ -81,15 +82,15 @@ def fetch_bytes(url: str, timeout: float = 30, max_bytes: int = 5 << 20) -> tupl
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
             data = r.read(max_bytes + 1)
             if len(data) > max_bytes:
-                raise MapleError(_("Demasiado grande: {url}", url=url))
+                raise KasaiiError(_("Demasiado grande: {url}", url=url))
             return data, r.headers.get("Content-Type") or ""
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 404) and _uses_gh_token(url):
             _drop_gh_token()
             return fetch_bytes(url, timeout, max_bytes)
-        raise MapleError(_('HTTP {code} al consultar {url}', code=e.code, url=url))
+        raise KasaiiError(_('HTTP {code} al consultar {url}', code=e.code, url=url))
     except urllib.error.URLError as e:
-        raise MapleError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
+        raise KasaiiError(_('No se pudo conectar con {hostname}: {reason}', hostname=urlparse(url).hostname, reason=e.reason))
 
 
 def _is_ssl_problem(e: BaseException) -> bool:
@@ -115,9 +116,9 @@ def download(url: str, dest: Path, rep: Reporter, label: str = "", expected_size
                 _drop_gh_token()
                 continue
             if e.code in (401, 403):
-                raise MapleError(_('Acceso denegado (HTTP {code}). Si es un repositorio privado o con licencia que aceptar, exporta HF_TOKEN=<tu token> y reintenta.', code=e.code))
+                raise KasaiiError(_('Acceso denegado (HTTP {code}). Si es un repositorio privado o con licencia que aceptar, exporta HF_TOKEN=<tu token> y reintenta.', code=e.code))
             if e.code == 404:
-                raise MapleError(_('No existe (HTTP 404): {url}', url=url))
+                raise KasaiiError(_('No existe (HTTP 404): {url}', url=url))
             last = e
         except Exception as e:  # red cortada, SSL, timeouts...
             if _is_ssl_problem(e) and which("curl"):
@@ -128,7 +129,7 @@ def download(url: str, dest: Path, rep: Reporter, label: str = "", expected_size
         rep.warn(_('Descarga interrumpida ({last}). Reintento {attempt}/{retries}...', last=last, attempt=attempt, retries=retries))
         time.sleep(min(30, 2 ** attempt))
     else:
-        raise MapleError(_('No se pudo descargar {url}: {last}', url=url, last=last))
+        raise KasaiiError(_('No se pudo descargar {url}: {last}', url=url, last=last))
     rep.progress_done()
     os.replace(part, dest)
     return dest
@@ -192,4 +193,4 @@ def _download_curl(url: str, part: Path, rep: Reporter, label: str, expected: Op
         time.sleep(0.5)
     if p.returncode != 0:
         err = p.stderr.read() if p.stderr else ""
-        raise MapleError(_('curl falló ({returncode}): {strip}', returncode=p.returncode, strip=err.strip()))
+        raise KasaiiError(_('curl falló ({returncode}): {strip}', returncode=p.returncode, strip=err.strip()))

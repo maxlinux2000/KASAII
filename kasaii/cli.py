@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Optional
 
 from .i18n import _
-from . import __version__, catalog, engine, gguf, installer, legacy, mcpctl, models, server, shortcuts, updates, webui
+from . import __version__, catalog, engine, gguf, installer, legacy, mcpctl, models, server, service, shortcuts, updates, webui
 from .config import Paths, load_config, os_name, cpu_arch, save_config, settings
-from .util import Cancelled, MapleError, Reporter, human_size
+from .util import Cancelled, KasaiiError, Rate, Reporter, human_eta, human_size
 
 # Windows: que los acentos y emojis no rompan la consola
 for _s in (sys.stdout, sys.stderr):
@@ -39,12 +39,16 @@ class CliReporter(Reporter):
     def progress(self, done, total, label=""):
         if not sys.stderr.isatty():
             return
+        if not hasattr(self, "_rate"):
+            self._rate = Rate()
+        speed, eta = self._rate.update(done, total, label)
+        extra = (f" {human_size(speed)}/s" if speed else "") + (f" {human_eta(eta)}" if eta is not None else "")
         if total:
             pct = done / total
             bar = "#" * int(pct * 30)
-            txt = f"\r{label[:40]:40} [{bar:30}] {pct:6.1%} {human_size(done)}/{human_size(total)}"
+            txt = f"\r{label[:32]:32} [{bar:30}] {pct:6.1%} {human_size(done)}/{human_size(total)}{extra}\033[K"
         else:
-            txt = f"\r{label[:40]:40} {human_size(done)}"
+            txt = f"\r{label[:32]:32} {human_size(done)}{extra}\033[K"
         sys.stderr.write(txt)
         sys.stderr.flush()
         self._bar = True
@@ -71,6 +75,8 @@ def _open_webui(paths: Paths, rep: Reporter, browser: bool = True) -> int:
     paths.ensure()
     first = not paths.marker.exists()
     paths.marker.touch()
+    if first:                                    # instalación nueva (o carpeta IA borrada): nada viejo en marcha
+        service.stop_stale(paths, rep)
     if webui.health(paths):                      # ya abierto: solo el navegador…
         src = webui.source_dir()
         same = src is None or webui.older_than_installed(paths) \
@@ -81,6 +87,7 @@ def _open_webui(paths: Paths, rep: Reporter, browser: bool = True) -> int:
             return 0
         rep.log(_("Hay una versión nueva de la WebUI: se reinicia."))   # …salvo que se haya actualizado
         webui.stop(paths, rep)
+        service.stop_stale(paths, rep)           # y lo que dejó en marcha la versión anterior
     # una WebUI o un motor de versiones anteriores lanzados como servicio se quitan antes de seguir
     legacy.disable_all(paths, rep, only_own=True)
     if webui.source_dir() is not None or not webui.installed(paths):
@@ -89,10 +96,17 @@ def _open_webui(paths: Paths, rep: Reporter, browser: bool = True) -> int:
     if (first or not cfg.get("shortcuts_offered")) and not shortcuts.installed():
         try:
             shortcuts.install(paths, rep)
-        except MapleError as e:
+        except KasaiiError as e:
             rep.warn(_('No se pudieron crear los iconos: {e}', e=e))
+        cfg = load_config(paths)
         cfg["shortcuts_offered"] = True
         save_config(paths, cfg)
+    elif shortcuts.installed() and cfg.get("shortcuts_cmd") != service.launch_command(paths, "open"):
+        # el lanzador cambió (versión nueva, AppImage…): los iconos viejos ya no abrirían nada
+        try:
+            shortcuts.install(paths, rep, desktop=shortcuts.on_desktop())
+        except KasaiiError as e:
+            rep.warn(_('No se pudieron crear los iconos: {e}', e=e))
     webui.start(paths, rep)                      # la WebUI arranca el motor y los MCP
     if browser:
         webbrowser.open(webui.url(paths))
@@ -140,7 +154,7 @@ def _print_status(paths: Paths, cfg: dict) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="kasaii", description=_("KASAII: tu IA en casa (motor llama.cpp, modelos ternarios, servidores MCP)."))
-    p.add_argument("--version", action="version", version=f"maple-ai {__version__}")
+    p.add_argument("--version", action="version", version=f"kasaii {__version__}")
     p.add_argument("--ia-dir", help=_("carpeta base de datos (por defecto ~/IA o $IA_DIR)"))
     p.add_argument("-y", "--yes", action="store_true", help=_("no preguntar"))
     sub = p.add_subparsers(dest="cmd")
@@ -241,7 +255,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         rep.progress_done()
         rep.log(_("\nInterrumpido (las descargas se reanudan al volver a ejecutar)."))
         return 130
-    except MapleError as e:
+    except KasaiiError as e:
         rep.progress_done()
         print(f"❌ {e}", file=sys.stderr)
         return 1
@@ -360,7 +374,7 @@ def _dispatch(args, paths: Paths, cfg: dict, rep: CliReporter) -> int:
             if not st["rows"]:
                 print(_("  (vacío)"))
         elif not args.id:
-            raise MapleError(_("Indica el servidor: kasaii catalog install <id>"))
+            raise KasaiiError(_("Indica el servidor: kasaii catalog install <id>"))
         elif args.action == "install":
             catalog.install(paths, cfg, args.id, rep)
         else:
@@ -369,7 +383,7 @@ def _dispatch(args, paths: Paths, cfg: dict, rep: CliReporter) -> int:
     if cmd == "update":
         info = updates.check(paths, cfg, force=True)
         if not info.get("configured"):
-            raise MapleError(_("Falta el repositorio de KASAII en GitHub (ajuste kasaii.github_repo o KASAII_REPO)."))
+            raise KasaiiError(_("Falta el repositorio de KASAII en GitHub (ajuste kasaii.github_repo o KASAII_REPO)."))
         if info.get("error"):
             rep.warn(info["error"])
         if not info["available"]:
@@ -380,7 +394,11 @@ def _dispatch(args, paths: Paths, cfg: dict, rep: CliReporter) -> int:
             updates.apply(paths, cfg, rep)
         return 0
     if cmd == "shutdown":
-        installer.stop_all(paths, cfg, rep)
+        try:
+            installer.stop_all(paths, cfg, rep)
+        except KasaiiError as e:
+            rep.warn(str(e).splitlines()[0])
+        service.stop_stale(paths, rep)          # y lo que quedara suelto (sin PID, de otra versión…)
         rep.log(_("KASAII apagado."))
         return 0
     if cmd == "uninstall":
@@ -467,7 +485,7 @@ def _model_cmd(args, paths: Paths, cfg: dict, rep: CliReporter) -> int:
         try:
             print(gguf.read_info(p).summary())
         except (gguf.GGUFError, OSError) as e:
-            raise MapleError(f"{p}: {e}")
+            raise KasaiiError(f"{p}: {e}")
         return 0
     return 1
 

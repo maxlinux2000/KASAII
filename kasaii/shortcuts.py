@@ -18,7 +18,7 @@ from pathlib import Path
 from .i18n import _
 from . import service
 from .config import IS_LINUX, IS_MAC, IS_WINDOWS, PKG_DIR, Paths
-from .util import MapleError, Reporter, capture, check_run, which
+from .util import KasaiiError, Reporter, capture, check_run, which
 
 APP_NAME = "KASAII"
 COMMENT = "Tu IA en casa: chat local con modelos ternarios"
@@ -27,7 +27,7 @@ ASSETS = PKG_DIR / "assets"
 
 def _icon_src(paths: Paths, name: str) -> Path:
     """Icono dentro de la copia estable del programa (IA_DIR/app), para que no dependa de la descarga."""
-    p = paths.app / "maple_ai" / "assets" / name
+    p = paths.app / "kasaii" / "assets" / name
     return p if p.exists() else ASSETS / name
 
 
@@ -61,6 +61,11 @@ def _win_folder(name: str) -> Path:
     return base / "Microsoft" / "Windows" / "Start Menu" / "Programs" if name == "Programs" else Path.home() / "Desktop"
 
 
+def on_desktop() -> bool:
+    t = _targets()
+    return len(t) > 1 and t[1].exists()
+
+
 def installed() -> bool:
     t = _targets()
     return bool(t) and t[0].exists()
@@ -76,9 +81,13 @@ def install(paths: Paths, rep: Reporter, desktop: bool = True) -> list[Path]:
     elif IS_WINDOWS:
         made = _windows(paths, desktop, rep)
     else:
-        raise MapleError(_("Sistema no soportado para crear accesos directos."))
+        raise KasaiiError(_("Sistema no soportado para crear accesos directos."))
     for m in made:
         rep.log(_('Icono creado: {m}', m=m))
+    from .config import load_config, save_config
+    cfg = load_config(paths)                     # para rehacerlos solos si un día cambia el lanzador
+    cfg["shortcuts_cmd"] = service.launch_command(paths, "open")
+    save_config(paths, cfg)
     return made
 
 

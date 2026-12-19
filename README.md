@@ -33,11 +33,13 @@ en los tres sistemas y sustituye a los scripts bash `1_…`–`4_…` y a los in
 | **macOS** | doble clic en **`KASAII.command`** (la 1.ª vez: clic derecho → Abrir) | `./kasaii.sh install` |
 | **Windows** | doble clic en **`kasaii.cmd`** | `kasaii.cmd install` |
 
-(`maple.sh` y `maple.cmd` siguen funcionando: llaman a los nuevos.)
-
 El lanzador instala la WebUI en `~/IA/webui`, crea el **icono de KASAII** en el escritorio y en el menú, y abre
-`http://127.0.0.1:9999`. La primera vez, el panel **🧠 Modelos y motor** se despliega solo: pulsa
-**«⬇ Instalar Maple»**, que instala el motor y descarga Maple (unos 5,3 GiB) con barra de progreso y registro.
+`http://127.0.0.1:9999`. La primera vez se abre el **asistente de primeros pasos**:
+1. idioma;
+2. modelo ternario: instala el motor y descarga el modelo, con barra de progreso, velocidad y tiempo restante;
+3. herramientas que funcionan sin configurar;
+4. fin.
+
 A partir de ahí, ábrelo siempre desde el icono.
 
 ## Cómo funciona una sesión (sin servicios en segundo plano)
@@ -137,9 +139,6 @@ kasaii uninstall [--purge]
 kasaii --ia-dir /otra/carpeta …
 ```
 
-`install_maple_ai.sh` se conserva como envoltorio compatible: `--no-services`, `--no-downloads`,
-`--status`, `--uninstall --purge`, `-y` y `--dry-run` funcionan igual que antes, y ahora instalan también la WebUI.
-
 ### Iconos
 
 | Sistema | Menú | Escritorio |
@@ -163,7 +162,7 @@ Con un servicio aún activo no pasa nada malo: KASAII ve que el servidor ya resp
 
 ## Configuración
 
-Todo se guarda en **`IA_DIR/maple_config.json`** (por defecto `~/IA`, o `%USERPROFILE%\IA` en Windows).
+Todo se guarda en **`IA_DIR/kasaii_config.json`** (por defecto `~/IA`, o `%USERPROFILE%\IA` en Windows).
 Se crea sola, se puede editar a mano o desde **🧠 Modelos y motor → Parámetros del servidor**, y los cambios se aplican al
 reiniciar el servidor.
 
@@ -179,10 +178,10 @@ reiniciar el servidor.
 | `engine.method` | `auto` | `prebuilt` o `source` |
 | `kasaii.github_repo` | `""` | `usuario/repositorio` de KASAII en GitHub (actualizaciones y catálogo) |
 
-**Variables de entorno** (tienen prioridad sobre el JSON): `MAPLE_PORT`, `MAPLE_THREADS`, `MAPLE_CTX`,
-`MAPLE_MAXTOK`, `MAPLE_VARIANT`, `MAPLE_ACTIVE_MODEL`, `MAPLE_TEMP`, `MAPLE_TOP_P`, `MAPLE_TOP_K`, `MAPLE_MIN_P`,
-`MAPLE_DEVICE`, `MAPLE_NGL`, `MAPLE_REASONING_FORMAT`, `MAPLE_HOST`, `MAPLE_ALIAS`, además de `IA_DIR`,
-`MAPLE_ENGINE_DIR`, `HF_TOKEN`, `LLAMA_REF`, `LLAMA_TAG`, `ENGINE`, `JOBS`, `KASAII_REPO` y `KASAII_CATALOG_URL`.
+**Variables de entorno** (tienen prioridad sobre el JSON): `KASAII_PORT`, `KASAII_THREADS`, `KASAII_CTX`,
+`KASAII_MAXTOK`, `KASAII_VARIANT`, `KASAII_ACTIVE_MODEL`, `KASAII_TEMP`, `KASAII_TOP_P`, `KASAII_TOP_K`, `KASAII_MIN_P`,
+`KASAII_DEVICE`, `KASAII_NGL`, `KASAII_REASONING_FORMAT`, `KASAII_HOST`, `KASAII_ALIAS`, además de `IA_DIR`,
+`KASAII_ENGINE_DIR`, `HF_TOKEN`, `LLAMA_REF`, `LLAMA_TAG`, `ENGINE`, `JOBS`, `KASAII_REPO` y `KASAII_CATALOG_URL`.
 
 > ⚠️ **Cambio respecto a los scripts bash:** las variables llevan ahora el prefijo `MAPLE_`. `TEMP`, `HOST`
 > o `MODEL` ya existen con otro significado (en Windows `TEMP` es la carpeta temporal). En Linux y macOS
@@ -217,7 +216,7 @@ Funciones del chat:
 - Pulsar el nombre del modelo en la barra del chat abre **🧠 Modelos y motor**.
 - **Contexto** ½ / ×2 (4K…256K) o número libre · **tema claro/oscuro** · `style.css` editable.
 
-**Sigue al motor sola:** la URL de la API y el nombre del modelo se leen de `maple_config.json` en cada
+**Sigue al motor sola:** la URL de la API y el nombre del modelo se leen de `kasaii_config.json` en cada
 petición. Si cambias el puerto del motor o el modelo activo (Maple u otro ternario), la WebUI no necesita
 reconfigurarse.
 
@@ -228,8 +227,8 @@ Se crea al instalar y no se pisa al reinstalar (solo se actualiza `app.py`):
 ```
 IA_DIR=/home/tu_usuario/IA
 WEBUI_PORT=9999
-# MAPLE_URL=…     # descomenta solo para usar OTRO servidor en vez del motor de KASAII
-# MAPLE_MODEL=…
+# KASAII_URL=…     # descomenta solo para usar OTRO servidor en vez del motor de KASAII
+# KASAII_MODEL=…
 # WEBUI_ALLOWED_HOSTS=mi-equipo.local
 # WEBUI_DATA=     # otra carpeta para chats/ y style.css
 ```
@@ -323,15 +322,15 @@ Una vez al día KASAII mira la última release de su repositorio. Si es más nue
 programa y la WebUI nuevos y reinicia la WebUI; la página se recarga sola. Motor, modelos, chats y servidores MCP
 no se tocan. Terminal: `kasaii update [--check]`. Un KASAII más viejo nunca sobrescribe uno más nuevo.
 
-El repositorio se configura en `maple_config.json` → `"kasaii": {"github_repo": "usuario/kasaii"}` (o con la
-variable `KASAII_REPO`). Para publicar una versión: sube `__version__` en `maple_ai/__init__.py`, haz commit y
+El repositorio se configura en `kasaii_config.json` → `"kasaii": {"github_repo": "usuario/kasaii"}` (o con la
+variable `KASAII_REPO`). Para publicar una versión: sube `__version__` en `kasaii/__init__.py`, haz commit y
 publica la etiqueta `vX.Y.Z`; el flujo `release.yml` crea la release con `kasaii-vX.Y.Z.zip`.
 
 ### Idioma
 
 La interfaz está en **español, inglés, francés e italiano**. Por defecto se usa el idioma del sistema; si no es uno
 de estos cuatro (alemán, sueco…), inglés. Se cambia en **⚙️ Configuración → Idioma** (o con `"kasaii": {"language":
-"auto|es|en|fr|it"}` en `maple_config.json`), y vale también para la terminal. KASAII pasa el idioma a los servidores
+"auto|es|en|fr|it"}` en `kasaii_config.json`), y vale también para la terminal. KASAII pasa el idioma a los servidores
 MCP (`KASAII_LANG` al instalarlos y arrancarlos, `Accept-Language` en cada llamada y `?lang=` en sus interfaces).
 Cómo funciona y cómo añadir otro idioma: [`docs/localizacion.md`](docs/localizacion.md).
 
@@ -347,7 +346,7 @@ API interna: `/api/meta` · `/api/mcp` · `/api/apps` · `/api/maps` · `POST /a
 si el motor despierta) · `GET|PUT|DELETE /api/chats/{id}` · `/style.css` · `/api/admin/*` (gestión: estado,
 heartbeat, modelos, motor, MCP, catálogo, actualizaciones, sesión, apagar)
 
-> La gestión necesita KASAII instalado (`IA_DIR/app/maple_ai`, que se copia solo). Si ejecutas solo
+> La gestión necesita KASAII instalado (`IA_DIR/app/kasaii`, que se copia solo). Si ejecutas solo
 > `webui/app.py`, el chat funciona y el panel superior indica cómo instalar la gestión.
 
 ---
@@ -372,12 +371,11 @@ Paleta: 墨 tinta `#141416` · 和紙 papel `#F1EBDD` · 朱 bermellón `#C4322A
 
 ```
 kasaii/                          (lo que distribuyes = repositorio de GitHub)
-├── kasaii.sh                    lanzador Linux/macOS (maple.sh: compatibilidad)
+├── kasaii.sh                    lanzador Linux/macOS
 ├── KASAII.command               doble clic en macOS
-├── kasaii.cmd                   lanzador Windows (maple.cmd: compatibilidad)
+├── kasaii.cmd                   lanzador Windows
 ├── catalog.json                 catálogo de servidores MCP (KASAII lo lee de la rama main)
 ├── .github/workflows/release.yml   release con kasaii-vX.Y.Z.zip al publicar una etiqueta
-├── install_maple_ai.sh          compatibilidad con el instalador antiguo
 ├── docs/localizacion.md         cómo funciona la traducción
 ├── docs/catalogo.md             formato de las entradas del catálogo
 ├── webui/                       la WebUI (se copia a ~/IA/webui)
@@ -385,7 +383,7 @@ kasaii/                          (lo que distribuyes = repositorio de GitHub)
 │   ├── style.css
 │   └── i18n/en.json fr.json it.json   traducciones de la WebUI
 ├── tools/i18n_check.py          comprobar traducciones
-└── maple_ai/                    el programa (Python, solo biblioteca estándar)
+└── kasaii/                    el programa (Python, solo biblioteca estándar)
     ├── cli.py                   línea de órdenes
     ├── webapi.py                API de gestión que usa la WebUI (/api/admin/*)
     ├── config.py                rutas, JSON y variables de entorno
@@ -407,7 +405,7 @@ kasaii/                          (lo que distribuyes = repositorio de GitHub)
     └── default_config.json
 
 ~/IA/                            (datos; fuera de aquí solo los iconos de escritorio y menú)
-├── maple_config.json
+├── kasaii_config.json
 ├── engine/<versión>/            binarios oficiales      ┐ uno u otro
 ├── llama.cpp/build/bin/         compilación             ┘
 ├── Modelos/maple/*.gguf   Modelos/<id>/*.gguf
@@ -425,29 +423,29 @@ kasaii/                          (lo que distribuyes = repositorio de GitHub)
 - El servicio antiguo de sistema `maple-server.service` se detecta, y «Instalar Maple» se ofrece a quitarlo
   (pide contraseña). Los servicios de usuario de versiones anteriores se quitan solos al abrir KASAII.
 - **WebUI instalada con `install.sh`/`install.ps1`:** se conservan `chats/`, `style.css` y `webui.env`, y se
-  actualiza `app.py`. En `webui.env` se comentan `MAPLE_URL`/`MAPLE_MODEL` si tenían los valores por defecto,
+  actualiza `app.py`. En `webui.env` se comentan `KASAII_URL`/`KASAII_MODEL` si tenían los valores por defecto,
   para que sigan al motor. Su servicio (`maple-webui` / `com.maple.webui` / `Maple WebUI.lnk`) se quita. La
   carpeta `~/IA/webui/venv` ya no se usa y puedes borrarla.
-- **Variable `MAPLE_MODEL`:** para la WebUI sigue siendo el nombre del modelo en la API. Para elegir el modelo
-  del motor por variable de entorno se usa ahora `MAPLE_ACTIVE_MODEL`.
+- **Variable `KASAII_MODEL`:** para la WebUI sigue siendo el nombre del modelo en la API. Para elegir el modelo
+  del motor por variable de entorno se usa ahora `KASAII_ACTIVE_MODEL`.
 
 ---
 
-## Preparado para un AppImage
+## AppImage (Linux)
 
-El programa ya tiene en cuenta el caso de ejecutarse desde una imagen de solo lectura:
+`tools/build-appimage.sh` construye `dist/KASAII-<versión>-x86_64.AppImage`, con su propio Python, en cualquier
+Debian/Ubuntu x86_64 y sin root. Es el mismo script que usa `.github/workflows/packages.yml`. Paso a paso:
+[docs/appimage.md](docs/appimage.md).
 
-- **Todo el estado vive en `IA_DIR`**; el código no escribe nunca junto a sí mismo.
-- Si existe `$APPIMAGE`, los iconos de escritorio y menú apuntan al propio AppImage (`$APPIMAGE open`) en vez de
-  copiar el programa. La WebUI se copia desde `$APPDIR/webui` a `~/IA/webui`.
-- `MAPLE_ENGINE_DIR` (o `engine.bin_dir`) permite usar un `llama-server` **empaquetado dentro** de la imagen sin instalar nada.
-- En el AppImage no se actualiza en el sitio: el botón «Actualizar» abre la página de la release.
-
-Plan para la imagen: un Python portable (por ejemplo, python-build-standalone), `maple_ai/`,
-binarios de llama.cpp genéricos (`-DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON`,
-que eligen AVX2/AVX-512 en tiempo de ejecución) y un `AppRun` que exporte `MAPLE_ENGINE_DIR=$APPDIR/engine`
-y ejecute `python -m maple_ai "$@"`; `webui/` va junto a `maple_ai/`. El modelo se descarga en el primer arranque, porque meterlo en la imagen
-la haría pasar de 5 GB.
+- **Primera vez:** instala su Python y el programa en `~/IA/app/runtime`, deja el lanzador `~/IA/app/kasaii-launcher`,
+  crea el resto de `~/IA` y los iconos del menú y del escritorio, y abre el navegador.
+- **Después:** los iconos usan `~/IA/app/kasaii-launcher`, que es un simple lanzador. El `.AppImage` puede borrarse o moverse.
+- **Versión nueva:** abrir un AppImage más nuevo actualiza `~/IA/app/runtime`; uno más viejo no toca nada.
+  El botón «Actualizar» abre la página de la release.
+- **Se instala y no corre desde la imagen** porque un AppImage desaparece al cerrarse su lanzador, y la WebUI, el
+  motor y los servidores MCP siguen en marcha después.
+- **Motor:** sin compilador (git, cmake, c++), usa los binarios oficiales de llama.cpp en vez de compilarlo.
+  El modelo se descarga en el primer arranque.
 
 ---
 

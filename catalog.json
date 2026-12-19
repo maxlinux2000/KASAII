@@ -1,11 +1,12 @@
 {
  "schema": 1,
- "updated": "2026-12-16",
+ "updated": "2026-12-19",
  "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
  "servers": [
   {
    "id": "wikipedia",
    "tier": "recommended",
+   "needs_setup": true,
    "name": {
     "es": "Wikipedia",
     "en": "Wikipedia",
@@ -105,7 +106,7 @@
     "it": "Cerca nei tuoi PDF, TXT e MD con ricerca ibrida e OCR, in locale."
    },
    "repo": "https://github.com/maxlinux2000/mcp-rag",
-   "ref": "v0.12.0",
+   "ref": "v0.15.0",
    "folder": "rag",
    "homepage": "https://github.com/maxlinux2000/mcp-rag",
    "size": "≈ 2 GB",
@@ -117,6 +118,7 @@
      "--home",
      "{target}",
      "--no-service",
+     "--no-models",
      "-y"
     ],
     "windows": [
@@ -125,15 +127,18 @@
      "Bypass",
      "-File",
      "install.ps1",
-     "-TargetDir",
+     "-Target",
      "{target}",
-     "-NoService"
+     "-NoService",
+      "-Yes",
+      "-NoModels"
     ]
    }
   },
   {
    "id": "maps",
    "tier": "optional",
+   "needs_setup": true,
    "name": {
     "es": "Mapas",
     "en": "Maps",
@@ -152,6 +157,90 @@
    "folder": "maps",
    "homepage": "https://github.com/maxlinux2000/mcp-maps",
    "size": "≈ 1–9 GB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "office",
+   "tier": "optional",
+   "name": {
+    "es": "Office",
+    "en": "Office",
+    "fr": "Office",
+    "it": "Office"
+   },
+   "icon": "📄",
+   "description": {
+    "es": "Crea documentos Word, Excel y LibreOffice sin conexión",
+    "en": "Creates Word, Excel and LibreOffice files offline",
+    "fr": "Crée des fichiers Word, Excel et LibreOffice hors ligne",
+    "it": "Crea file Word, Excel e LibreOffice senza connessione"
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-office",
+   "ref": "v1.0.0",
+   "folder": "office",
+   "homepage": "https://github.com/maxlinux2000/mcp-office",
+   "size": "≈ 0.1 GB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "youtube-transcript",
+   "tier": "extra",
+   "name": {
+    "es": "Transcripción de YouTube",
+    "en": "YouTube Transcript",
+    "fr": "Transcription YouTube",
+    "it": "Trascrizione YouTube"
+   },
+   "icon": "📝",
+   "description": {
+    "es": "El texto original de un vídeo de YouTube, sin traducciones.",
+    "en": "The original text of a YouTube video, never a translation.",
+    "fr": "Le texte original d'une vidéo YouTube, jamais une traduction.",
+    "it": "Il testo originale di un video di YouTube, mai una traduzione."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-youtube-transcript",
+   "ref": "v1.0.0",
+   "folder": "youtube-transcript",
+   "homepage": "https://github.com/maxlinux2000/mcp-youtube-transcript",
+   "size": "≈ 0.4 GB",
    "install": {
     "posix": [
      "bash",

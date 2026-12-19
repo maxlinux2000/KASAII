@@ -26,9 +26,9 @@ from pathlib import Path
 from typing import Optional
 
 from .i18n import _
-from . import catalog, download, i18n, mcpctl, versioning
+from . import catalog, download, i18n, mcpctl, versioning, srvdownloads
 from .config import IS_LINUX, IS_MAC, IS_WINDOWS, Paths
-from .util import MapleError, Reporter, capture, which
+from .util import KasaiiError, Reporter, capture, which
 
 RAW = "https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
 MANIFEST_COPY = ".kasaii-manifest.json"         # copia de la ficha que KASAII deja al instalar
@@ -74,7 +74,7 @@ def installed_manifest(paths: Paths, e: dict) -> Optional[dict]:
     """Ficha del servidor instalado (la copia que dejó KASAII o la de su carpeta) o la de la tienda."""
     try:
         target = catalog._target(paths, e)
-    except MapleError:
+    except KasaiiError:
         return None
     for f in (target / MANIFEST_COPY, target / "kasaii.json"):
         try:
@@ -96,7 +96,7 @@ def fetch_manifest(paths: Paths, e: dict) -> Optional[dict]:
         data, _ct = download.fetch_bytes(url, timeout=20, max_bytes=512 << 10)
         m = json.loads(data.decode("utf-8-sig"))
         out["manifest"] = m if isinstance(m, dict) else None
-    except (MapleError, ValueError) as err:
+    except (KasaiiError, ValueError) as err:
         out["error"] = str(err)
     _dir(paths).mkdir(parents=True, exist_ok=True)
     _manifest_file(paths, e).write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
@@ -140,7 +140,7 @@ def asset(paths: Paths, cfg: dict, sid: str, rel: str) -> tuple[bytes, str]:
     """Icono o captura de un servidor del catálogo (relativa a su repositorio), con caché en disco."""
     rel = (rel or "").strip()
     if not _ASSET_PATH.match(rel) or ".." in rel.split("/"):
-        raise MapleError(_("Imagen no válida."))
+        raise KasaiiError(_("Imagen no válida."))
     e = catalog._entry(catalog.load(paths, cfg), sid)
     ext = rel.rsplit(".", 1)[1].lower()
     ctype = _TYPES[ext]
@@ -149,7 +149,7 @@ def asset(paths: Paths, cfg: dict, sid: str, rel: str) -> tuple[bytes, str]:
         return cache.read_bytes(), ctype
     gh = _gh(e)
     if not gh or not e.get("ref"):
-        raise MapleError(_("Sin repositorio de GitHub."))
+        raise KasaiiError(_("Sin repositorio de GitHub."))
     data, _ct = download.fetch_bytes(RAW.format(owner=gh[0], repo=gh[1], ref=e["ref"], path=rel),
                                      timeout=20, max_bytes=4 << 20)
     cache.parent.mkdir(parents=True, exist_ok=True)
@@ -218,7 +218,7 @@ def programs(paths: Paths, cfg: dict) -> list[dict]:
         try:
             if not catalog._target(paths, e).is_dir():
                 continue
-        except MapleError:
+        except KasaiiError:
             continue
         m = installed_manifest(paths, e) or {}
         for prog in ((m.get("requirements") or {}).get("programs") or []):
@@ -239,7 +239,7 @@ def _find_program(paths: Paths, cfg: dict, sid: str, name: str) -> dict:
     for prog in (((installed_manifest(paths, e) or {}).get("requirements") or {}).get("programs") or []):
         if isinstance(prog, dict) and prog.get("name") == name:
             return prog
-    raise MapleError(_("{sid} no declara el programa «{name}».", sid=sid, name=name))
+    raise KasaiiError(_("{sid} no declara el programa «{name}».", sid=sid, name=name))
 
 
 _TERMINALS = (("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--wait", "--"]), ("konsole", ["-e"]),
@@ -252,7 +252,7 @@ def install_program(paths: Paths, cfg: dict, sid: str, name: str, rep: Reporter)
     prog = _find_program(paths, cfg, sid, name)
     how = _how(prog)
     if how["method"] != "admin":
-        raise MapleError(_("En este sistema «{name}» se instala a mano (enlace de descarga en el aviso).", name=name))
+        raise KasaiiError(_("En este sistema «{name}» se instala a mano (enlace de descarga en el aviso).", name=name))
     pkgs, mgr = how["packages"], how["manager"]
     cmd = {"apt-get": ["apt-get", "install", "-y"], "dnf": ["dnf", "install", "-y"],
            "pacman": ["pacman", "-S", "--needed", "--noconfirm"]}[mgr] + pkgs
@@ -267,9 +267,9 @@ def install_program(paths: Paths, cfg: dict, sid: str, name: str, rep: Reporter)
             rep.log(_("✅ {name} instalado.", name=name))
             return
         if rc == 126:
-            raise MapleError(_("Cancelado: no se escribió la contraseña."))
+            raise KasaiiError(_("Cancelado: no se escribió la contraseña."))
         if rc != 127:   # 127 = no hay agente de contraseñas: se prueba con una terminal
-            raise MapleError(_("La instalación de {name} falló (código {rc}). Revisa el registro.", name=name, rc=rc))
+            raise KasaiiError(_("La instalación de {name} falló (código {rc}). Revisa el registro.", name=name, rc=rc))
         rep.log(_("No hay ventana de contraseña disponible: se abre una terminal."))
     _install_in_terminal(paths, sid, name, prog, cmd, rep)
 
@@ -277,7 +277,7 @@ def install_program(paths: Paths, cfg: dict, sid: str, name: str, rep: Reporter)
 def _install_in_terminal(paths: Paths, sid: str, name: str, prog: dict, cmd: list[str], rep: Reporter) -> None:
     term = next(((t, a) for t, a in _TERMINALS if which(t)), None)
     if not term:
-        raise MapleError(_("No encuentro ninguna terminal. Abre una y escribe: {cmd}",
+        raise KasaiiError(_("No encuentro ninguna terminal. Abre una y escribe: {cmd}",
                            cmd="sudo " + " ".join(cmd)))
     paths.run.mkdir(parents=True, exist_ok=True)
     tag = re.sub(r"[^a-z0-9]+", "-", f"{sid}-{name}".lower())[:60]
@@ -311,11 +311,11 @@ def _install_in_terminal(paths: Paths, sid: str, name: str, prog: dict, cmd: lis
             script.unlink(missing_ok=True)
             _check_cache.clear()
             if rc != 0:
-                raise MapleError(_("La instalación de {name} no terminó bien (código {rc}).", name=name, rc=rc))
+                raise KasaiiError(_("La instalación de {name} no terminó bien (código {rc}).", name=name, rc=rc))
             rep.log(_("✅ {name} instalado.", name=name))
             return
         time.sleep(1.0)
-    raise MapleError(_("La terminal sigue abierta tras 30 minutos: comprueba allí el resultado."))
+    raise KasaiiError(_("La terminal sigue abierta tras 30 minutos: comprueba allí el resultado."))
 
 
 # ----------------------------------------------------------------------------- filas de la tienda
@@ -362,7 +362,8 @@ def rows(paths: Paths, cfg: dict) -> dict:
             if isinstance(p, dict) and p.get("name") and not re.match(r"(?i)^python\b", str(p["name"])):
                 progs.append({"name": str(p["name"])[:80], "bundled": p.get("bundled") is not False,
                               "optional": bool(p.get("optional")), "why": i18n.localized(p.get("why"))[:200]})
-        out.append({**r,
+        out.append({**r, "needs_setup": needs_setup(e, m),
+                    "downloads": srvdownloads.summary(paths, m, catalog._target(paths, e)),
                     "tier": _tier(e, m), "category": str(m.get("category") or e.get("category") or "utilities")[:30],
                     "summary": i18n.localized(m.get("summary")) or r["description"],
                     "long": i18n.localized(m.get("description"))[:4000],
@@ -384,29 +385,51 @@ def _welcome_file(paths: Paths) -> Path:
     return paths.run / "welcome.json"
 
 
-def welcome(paths: Paths, cfg: dict, engine_ready: bool, model_ready: bool) -> dict:
-    """Se ofrece una sola vez, cuando KASAII ya funciona (motor + modelo) y aún no hay servidores MCP."""
+def needs_setup(e: dict, m: Optional[dict] = None) -> bool:
+    """¿Pide una configuración inicial tras instalarse (elegir mapa, Wikipedia…)? Lo dice el catálogo
+    («needs_setup») o la ficha kasaii.json («setup»)."""
+    return bool(e.get("needs_setup") or (m or {}).get("setup"))
+
+
+def _welcome_done(paths: Paths) -> bool:
     try:
-        done = json.loads(_welcome_file(paths).read_text(encoding="utf-8")).get("done")
+        return bool(json.loads(_welcome_file(paths).read_text(encoding="utf-8")).get("done"))
     except (OSError, ValueError):
-        done = False
-    if done or not (engine_ready and model_ready):
+        return False
+
+
+def wizard(paths: Paths, cfg: dict, model_ready: bool) -> dict:
+    """Asistente de primera puesta en marcha (idioma → modelo → herramientas → listo).
+    Sale mientras no se termine, salvo que KASAII ya funcione y tenga servidores MCP (instalaciones viejas)."""
+    if _welcome_done(paths):
         return {"show": False}
-    if any(mcpctl.discover(paths)):
-        return {"show": False}
+    show = not (model_ready and any(mcpctl.discover(paths)))     # los datos van igual: el asistente abierto los usa
     st = catalog.status(paths, cfg)
     by_id = {e.get("id"): e for e in catalog.load(paths, cfg)["servers"] if isinstance(e, dict)}
+    try:   # el catálogo incluido también vale para «needs_setup» (por si el remoto aún no lo trae)
+        bundled = {e.get("id"): e for e in json.loads(catalog.BUNDLED.read_text(encoding="utf-8"))["servers"]
+                   if isinstance(e, dict)}
+    except (OSError, ValueError, KeyError):
+        bundled = {}
     items = []
     for r in st["rows"]:
-        if r["installed"] or not r["compatible"]:
-            continue
         e = by_id.get(r["id"]) or {}
+        m = installed_manifest(paths, e) if r["installed"] else cached_manifest(paths, e)
+        if not r["compatible"] or needs_setup(e, m) or needs_setup(bundled.get(r["id"]) or {}):
+            continue
+        tier = _tier(e, m)
+        if tier not in ("recommended", "optional"):      # las «extra» se quedan en la Tienda
+            continue
+        progs = [str(p.get("name"))[:80] for p in (((m or {}).get("requirements") or {}).get("programs") or [])
+                 if isinstance(p, dict) and p.get("bundled") is False and not p.get("optional") and p.get("name")
+                 and not _check(p)]
         items.append({"id": r["id"], "name": r["name"], "icon": r["icon"], "description": r["description"],
-                      "size": r["size"], "system_deps": r["system_deps"],
-                      "tier": _tier(e, cached_manifest(paths, e))})
+                      "size": r["size"], "installed": r["installed"], "tier": tier,
+                      "downloads": srvdownloads.summary(paths, m, catalog._target(paths, e)),
+                      "checked": tier in ("recommended", "optional"), "programs": progs})
     order = {t: i for i, t in enumerate(TIERS)}
     items.sort(key=lambda x: order.get(x["tier"], 9))
-    return {"show": bool(items), "items": items}
+    return {"show": show, "servers": items}
 
 
 def welcome_done(paths: Paths) -> None:
@@ -414,19 +437,34 @@ def welcome_done(paths: Paths) -> None:
     _welcome_file(paths).write_text(json.dumps({"done": True, "at": time.time()}), encoding="utf-8")
 
 
+def _install_programs_of(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
+    """Programas del sistema que le faltan a un servidor recién instalado: van en la misma cola.
+    Un fallo (contraseña cancelada, sin terminal…) no para la cola: queda el aviso en el panel superior."""
+    for p in programs(paths, cfg):
+        if p["server"] != sid or p["optional"] or p["method"] != "admin":
+            continue
+        rep.step(_("{server} necesita «{name}»: se instala ahora.", server=p["server_name"], name=p["name"]))
+        try:
+            install_program(paths, cfg, sid, p["name"], rep)
+        except KasaiiError as err:
+            rep.warn(_("«{name}» no se instaló: {e}", name=p["name"], e=str(err).splitlines()[0]))
+
+
 def install_many(paths: Paths, cfg: dict, ids: list[str], rep: Reporter) -> None:
     """Cola de instalación: uno detrás de otro; un fallo no para los siguientes."""
     ids = [i for i in dict.fromkeys(str(x) for x in ids) if i][:20]
     if not ids:
-        raise MapleError(_("No has elegido ningún servidor."))
+        raise KasaiiError(_("No has elegido ningún servidor."))
     errors = []
     for n, sid in enumerate(ids):
         rep.steps(n, len(ids), _("Instalando {i} de {n}: {sid}", i=n + 1, n=len(ids), sid=sid))
         try:
             catalog.install(paths, cfg, sid, rep)
-        except MapleError as err:
+        except KasaiiError as err:
             rep.warn(f"{sid}: {str(err).splitlines()[0]}")
             errors.append(sid)
+            continue
+        _install_programs_of(paths, cfg, sid, rep)
     rep.steps(len(ids), len(ids), _("Listo"))
     if errors:
-        raise MapleError(_("No se pudieron instalar: {list}", list=", ".join(errors)))
+        raise KasaiiError(_("No se pudieron instalar: {list}", list=", ".join(errors)))

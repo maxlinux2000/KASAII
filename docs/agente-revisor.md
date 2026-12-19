@@ -29,7 +29,7 @@ falta algo, explica qué (tamaño, RAM necesaria frente a la del equipo, versió
 
 ## Recetas
 
-Incluidas: `maple_ai/debates/autor-revisor.json` (3 rondas) y `abogado-del-diablo.json` (2 rondas). Las del
+Incluidas: `kasaii/debates/autor-revisor.json` (3 rondas) y `abogado-del-diablo.json` (2 rondas). Las del
 usuario van en `IA_DIR/debates/*.json` (una con el mismo `id` sustituye a la incluida).
 
 ```json

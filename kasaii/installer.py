@@ -8,7 +8,7 @@ from typing import Optional
 from .i18n import _
 from . import engine, legacy, mcpctl, models, server, service, shortcuts, webui
 from .config import Paths, settings
-from .util import MapleError, Reporter
+from .util import KasaiiError, Reporter
 
 
 def disk_free_gib(path: Path) -> float:
@@ -54,7 +54,7 @@ def full_install(paths: Paths, cfg: dict, rep: Reporter, method: Optional[str] =
     if with_shortcuts:
         try:
             shortcuts.install(paths, rep)
-        except MapleError as e:
+        except KasaiiError as e:
             rep.warn(_('No se pudieron crear los iconos: {e}', e=e))
 
 
@@ -80,7 +80,7 @@ def start_all(paths: Paths, cfg: dict, rep: Reporter) -> None:
     else:
         try:
             server.start(paths, cfg, rep)
-        except MapleError as e:  # la WebUI arranca igualmente (puede apuntar a otro servidor)
+        except KasaiiError as e:  # la WebUI arranca igualmente (puede apuntar a otro servidor)
             error = e
     if webui.installed(paths):
         webui.start(paths, rep)
@@ -110,13 +110,14 @@ def uninstall(paths: Paths, cfg: dict, rep: Reporter, purge: bool = False, gui: 
 
     base = paths.base.resolve()
     if base in (Path("/"), Path.home().resolve()) or len(base.parts) < 2:
-        raise MapleError(_('IA_DIR no es seguro para borrar: {base}', base=base))
-    if not (paths.marker.exists() or paths.src.exists() or paths.engine.exists() or paths.webui.exists()):
-        raise MapleError(_('{base} no parece una instalación de KASAII; no lo borro.', base=base))
+        raise KasaiiError(_('IA_DIR no es seguro para borrar: {base}', base=base))
+    if not (paths.marker.exists() or (paths.base / ".installed-by-maple-ai").exists() or paths.src.exists() or paths.engine.exists() or paths.webui.exists()):
+        raise KasaiiError(_('{base} no parece una instalación de KASAII; no lo borro.', base=base))
 
     targets = [paths.engine, paths.src, paths.app, paths.logs, paths.run, paths.downloads,
                paths.models / cfg["models"]["maple"].get("dir", "maple"),
-               paths.engine_commit, paths.marker, paths.config]
+               paths.engine_commit, paths.marker, paths.config,
+               paths.base / ".installed-by-maple-ai", paths.base / "maple_config.json"]
     for mid, c in cfg.get("custom_models", {}).items():
         if not c.get("path"):
             targets.append(paths.models / c.get("dir", mid))

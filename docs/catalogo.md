@@ -40,8 +40,9 @@ Para añadir uno basta con una entrada nueva y un commit: los KASAII instalados 
 | `zip` | | otra dirección del código si no está en GitHub |
 | `min_kasaii` | | versión mínima de KASAII; si no se cumple, el botón sale desactivado |
 | `size`, `system_deps`, `homepage` | | información para el usuario |
-| `tier` | | grupo en la tienda y en el cartel de bienvenida: `recommended` (marcado por defecto), `optional`, `extra`. Sin `tier`, un servidor que necesita programas del sistema no incluidos va a `extra` |
+| `tier` | | grupo en la tienda y en el asistente de primeros pasos: `recommended` (marcado por defecto), `optional`, `extra`. Sin `tier`, un servidor que necesita programas del sistema no incluidos va a `extra` |
 | `category` | | categoría si el `kasaii.json` del servidor no la da (`utilities`, `knowledge`…) |
+| `needs_setup` | | `true` si pide una configuración inicial (elegir mapa, Wikipedia…). No sale en el asistente de primeros pasos y, al instalarlo desde la tienda, su configuración se abre en la misma ventana. También vale `"setup": true` en su `kasaii.json` |
 
 Marcadores en `install`/`uninstall`: `{python}` (el Python de KASAII), `{target}` (carpeta de destino),
 `{ia_dir}`, `{src}` (código descargado), `{folder}`. La orden se ejecuta dentro del código descargado, con
@@ -75,8 +76,23 @@ Al instalar, KASAII deja una copia de la ficha en `IA_DIR/MCP/<carpeta>/.kasaii-
 
 - **Cola de instalación**: se pueden marcar varios servidores; se instalan uno detrás de otro y un fallo no para los
   siguientes.
-- **Cartel de bienvenida**: la primera vez que KASAII funciona (motor + modelo) y no hay ningún servidor MCP, ofrece
-  los del catálogo agrupados por `tier`, con los recomendados marcados. Sale una sola vez (`IA_DIR/run/welcome.json`).
+- **Ventana de instalación**: al pulsar «⬇ Instalar» en un servidor se abre una ventana con lo que va a pasar
+  (programas del sistema que instalará, si luego pide configuración). Tras instalarlo, si el servidor anuncia
+  `setup_url` en su `mcp.json`, su configuración se abre dentro de esa misma ventana. Al cerrarla, la tienda se
+  refresca. Los programas del sistema que le faltan entran en la misma cola (ver abajo).
+- **Descargas declaradas**: si la ficha `kasaii.json` trae `downloads` (modelos…), KASAII los descarga tras el
+  instalador y antes de arrancar el servidor, con barra de progreso y comprobación (ver «Descargas grandes» en
+  `docs/contrato-mcp.md`). La ventana de instalación y el asistente dicen qué se descargará y cuánto ocupa.
+- **Asistente de primeros pasos**: en una instalación nueva, cuatro tarjetas con «Atrás» y «Siguiente»:
+  1. idioma (banderas);
+  2. modelo ternario (Maple y los ternarios del catálogo; se instala el motor si falta y no se sigue hasta que
+     termine la descarga);
+  3. servidores `recommended` y `optional` sin `needs_setup` (se mira también en el catálogo incluido), todos
+     marcados; los `extra` se quedan en la Tienda;
+  4. fin, con el recordatorio de la Tienda.
+
+  Sale hasta que se termina (`IA_DIR/run/welcome.json`). La tarjeta en curso se recuerda en el navegador, también
+  tras cambiar de idioma.
 
 ### Programas externos que necesitan administrador
 
@@ -84,8 +100,9 @@ Para cada servidor instalado KASAII lee `requirements.programs` de su ficha. Un 
 comprueba con su `check` (o, si su nombre es una palabra simple, buscándolo en el `PATH`). Si falta, el panel
 «🧠 Modelos y motor» muestra un aviso **🔑 Programas que faltan**:
 
-- **Linux** con `apt`/`dnf`/`pacman` y nombres de paquete en la ficha (`"apt": ["tesseract-ocr"]`): botón
-  «🔑 Instalar». KASAII construye la orden él mismo (solo nombres de paquete válidos, nunca texto del servidor) y la
+- **Linux** con `apt`/`dnf`/`pacman` y nombres de paquete en la ficha (`"apt": ["tesseract-ocr"]`): se instala
+  en la misma cola que el servidor, justo después de él (si se cancela la contraseña, la cola sigue y queda el aviso
+  con su botón «🔑 Instalar»). KASAII construye la orden él mismo (solo nombres de paquete válidos, nunca texto del servidor) y la
   lanza con `pkexec` (ventana del sistema que pide la contraseña). Sin agente gráfico, abre una terminal con
   `whiptail` + `sudo`.
 - **macOS / Windows** con `"download": {"macos": "https://…", "windows": "https://…"}`: botón con el enlace oficial.
@@ -118,7 +135,7 @@ agente revisor los necesita por primera vez.
 | `url`, `file`, `size_bytes`, `sha256` | descarga (solo `https`). Se comprueba el tamaño exacto y la suma sha256 al terminar |
 | `ram_gb` | memoria necesaria; si el equipo tiene menos, KASAII avisa antes de descargar |
 | `min_engine` | compilación mínima de llama.cpp (`bNNNN`). Si el motor es más antiguo, «Preparar» lo actualiza antes (Q2_0 necesita b11556: las versiones anteriores dan respuestas sin sentido) |
-| `settings` | ajustes propios del modelo al arrancar el motor (contexto, muestreo, `chat_template_kwargs`). El usuario puede cambiar el razonamiento en la lista de modelos (`model_settings` en `maple_config.json`) |
+| `settings` | ajustes propios del modelo al arrancar el motor (contexto, muestreo, `chat_template_kwargs`). El usuario puede cambiar el razonamiento en la lista de modelos (`model_settings` en `kasaii_config.json`) |
 | `extra_args` | opciones de `llama-server`, **solo** de una lista permitida (`-fa`, `--cache-type-k/v`, `-ub`, `-b`, `--swa-full`, `--no-context-shift`) con valores validados: el catálogo viene de internet |
 | `experimental`, `roles`, `license`, `attribution` | información para el usuario |
 

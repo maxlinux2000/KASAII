@@ -34,14 +34,14 @@ _AUTO_NOTE = re.compile(r"^(?P<arch>[\w.-]+), (?P<p>[\d.]+) B parámetros, (?P<t
 
 
 def display_notes(notes: str) -> str:
-    """Nota de un modelo en el idioma de la interfaz (las guardadas en maple_config.json están en español)."""
+    """Nota de un modelo en el idioma de la interfaz (las guardadas en kasaii_config.json están en español)."""
     m = _AUTO_NOTE.match(notes or "")
     if m:
         return _("{arch}, {p} B parámetros, {t}% ternario", arch=m["arch"], p=m["p"], t=m["t"])
     return _(notes) if notes else ""
 from . import download, gguf
 from .config import Paths, Settings, _env, save_config
-from .util import MapleError, Reporter, human_size, ram_total_bytes
+from .util import KasaiiError, Reporter, human_size, ram_total_bytes
 
 MAPLE_ID = "maple"
 
@@ -83,7 +83,7 @@ def maple_ref(cfg: dict, paths: Paths, variant: Optional[str] = None) -> ModelRe
     variant = variant or m.get("variant", "tq2")
     v = m.get("variants", {}).get(variant)
     if not v:
-        raise MapleError(_("Variante de Maple '{variant}' no válida. Opciones: {join}", variant=variant, join=', '.join(m.get('variants', {}))))
+        raise KasaiiError(_("Variante de Maple '{variant}' no válida. Opciones: {join}", variant=variant, join=', '.join(m.get('variants', {}))))
     return ModelRef(
         id=f"{MAPLE_ID}:{variant}", kind="maple", label=f"{m.get('label', 'Maple')} · {variant}",
         alias=m.get("alias", "maple-preview"), path=paths.models / m.get("dir", "maple") / v["file"],
@@ -94,7 +94,7 @@ def maple_ref(cfg: dict, paths: Paths, variant: Optional[str] = None) -> ModelRe
 def custom_ref(cfg: dict, paths: Paths, model_id: str) -> ModelRef:
     c = cfg.get("custom_models", {}).get(model_id)
     if not c:
-        raise MapleError(_("No hay ningún modelo llamado '{model_id}'.", model_id=model_id))
+        raise KasaiiError(_("No hay ningún modelo llamado '{model_id}'.", model_id=model_id))
     path = Path(c["path"]).expanduser() if c.get("path") else paths.models / c.get("dir", model_id) / c["file"]
     return ModelRef(id=model_id, kind="custom", label=c.get("label", model_id), alias=c.get("alias", model_id),
                     path=path, url=c.get("url"), min_bytes=int(c.get("min_bytes", 0)), notes=c.get("notes", ""),
@@ -146,7 +146,7 @@ def ref_by_id(cfg: dict, paths: Paths, model_id: str) -> ModelRef:
     for e in catalog_entries(paths, cfg):
         if e["id"] == model_id:
             return catalog_ref(paths, e)
-    raise MapleError(_("No hay ningún modelo llamado '{model_id}'.", model_id=model_id))
+    raise KasaiiError(_("No hay ningún modelo llamado '{model_id}'.", model_id=model_id))
 
 
 def active_ref(cfg: dict, paths: Paths, s: Settings) -> ModelRef:
@@ -154,7 +154,7 @@ def active_ref(cfg: dict, paths: Paths, s: Settings) -> ModelRef:
         return maple_ref(cfg, paths, s.model_id.split(":", 1)[1] if ":" in s.model_id else s.variant)
     try:
         return ref_by_id(cfg, paths, s.model_id)
-    except MapleError:
+    except KasaiiError:
         return maple_ref(cfg, paths, s.variant)   # el modelo activo desapareció del catálogo: se vuelve a Maple
 
 
@@ -177,7 +177,7 @@ def check_engine(ref: ModelRef, paths: Paths, cfg: dict, rep: Optional[Reporter]
     """Error si el motor es demasiado antiguo para el modelo; aviso si no se sabe su versión."""
     r = requirements(ref, paths, cfg)
     if r["engine_ok"] is False:
-        raise MapleError(_("{label} necesita el motor llama.cpp b{need} o posterior y tienes b{have}. "
+        raise KasaiiError(_("{label} necesita el motor llama.cpp b{need} o posterior y tienes b{have}. "
                            "Actualiza el motor («⬇ Instalar / actualizar motor») y vuelve a intentarlo.",
                            label=ref.label, need=r["min_engine"], have=r["engine_build"]))
     if r["engine_ok"] is None and r["min_engine"] and rep:
@@ -220,7 +220,7 @@ def safe_extra_args(args) -> list[str]:
 
 
 def apply_model_settings(s: Settings, cfg: dict, ref: ModelRef) -> Settings:
-    """Settings del motor para este modelo. Las variables de entorno (MAPLE_CTX…) siguen mandando."""
+    """Settings del motor para este modelo. Las variables de entorno (KASAII_CTX…) siguen mandando."""
     ms = model_settings(cfg, ref)
     if not ms:
         return s
@@ -242,7 +242,7 @@ def apply_model_settings(s: Settings, cfg: dict, ref: ModelRef) -> Settings:
 
 def save_model_setting(cfg: dict, paths: Paths, model_id: str, key: str, value) -> None:
     if key not in ("context_size", "temperature", "reasoning_effort"):
-        raise MapleError(_("Ajuste no válido: {k}", k=key))
+        raise KasaiiError(_("Ajuste no válido: {k}", k=key))
     ms = cfg.setdefault("model_settings", {}).setdefault(model_id, {})
     if key == "reasoning_effort":
         ctk = ms.setdefault("chat_template_kwargs", {})
@@ -295,20 +295,20 @@ def ensure_model(ref: ModelRef, paths: Paths, rep: Reporter) -> Path:
                 tmp.replace(ref.path)
                 return ref.path
     if not ref.url:
-        raise MapleError(_('No encuentro {path} y no tiene URL de descarga.', path=ref.path))
+        raise KasaiiError(_('No encuentro {path} y no tiene URL de descarga.', path=ref.path))
     if ref.kind == "catalog":
         from . import installer
         need = int(ref.meta.get("size_bytes") or 0)
         free = installer.disk_free_gib(paths.models if paths.models.exists() else paths.base)
         if need and free * 2**30 < need * 1.05:
-            raise MapleError(_("No hay sitio: {label} necesita {need} y quedan {free} GiB libres.",
+            raise KasaiiError(_("No hay sitio: {label} necesita {need} y quedan {free} GiB libres.",
                                label=ref.label, need=human_size(need), free=f"{free:.1f}"))
     rep.step(_('Descargando {name} (reanudable si se corta)', name=ref.path.name))
     rep.log(_('URL: {url}', url=ref.url))
-    download.download(ref.url, ref.path, rep, label=ref.path.name,
+    download.download(ref.url, ref.path, rep, label=ref.label,
                       expected_size=int(ref.meta.get("size_bytes") or 0) or None)
     if not is_valid(ref):
-        raise MapleError(_("El fichero descargado no es válido (tamaño o cabecera GGUF). Bórralo y reintenta."))
+        raise KasaiiError(_("El fichero descargado no es válido (tamaño o cabecera GGUF). Bórralo y reintenta."))
     sha = str(ref.meta.get("sha256") or "").lower()
     if sha:
         rep.step(_("Comprobando la suma sha256 (puede tardar un minuto)"))
@@ -316,7 +316,7 @@ def ensure_model(ref: ModelRef, paths: Paths, rep: Reporter) -> Path:
             bad = ref.path.with_name(ref.path.name + ".corrupto")
             ref.path.replace(bad)
             bad.unlink(missing_ok=True)
-            raise MapleError(_("La suma sha256 de {name} no coincide con la del catálogo: se ha borrado. Vuelve a descargarlo.",
+            raise KasaiiError(_("La suma sha256 de {name} no coincide con la del catálogo: se ha borrado. Vuelve a descargarlo.",
                                name=ref.path.name))
         rep.log(_("sha256 correcto."))
     rep.log(_('✅ Listo: {path}', path=ref.path))
@@ -375,20 +375,20 @@ def add_custom(cfg: dict, paths: Paths, source: str, rep: Reporter, alias: Optio
     """Registra (y descarga si es URL) un modelo GGUF ternario."""
     source = source.strip().strip('"').strip("'")
     if not source:
-        raise MapleError(_("Indica una URL o la ruta de un fichero .gguf"))
+        raise KasaiiError(_("Indica una URL o la ruta de un fichero .gguf"))
     local = Path(source).expanduser()
     is_url = bool(re.match(r"^(https?|hf)://", source))
     if not is_url and not local.is_file():
-        raise MapleError(_('No es una URL http(s) ni un fichero existente: {source}', source=source))
+        raise KasaiiError(_('No es una URL http(s) ni un fichero existente: {source}', source=source))
 
     if is_url:
         url = normalize_url(source)
         fname = unquote(Path(urlparse(url).path).name)
         if not fname.lower().endswith(".gguf"):
-            raise MapleError(_("La URL debe apuntar directamente a un fichero .gguf "
+            raise KasaiiError(_("La URL debe apuntar directamente a un fichero .gguf "
                              "(en Hugging Face: botón ⬇ del fichero, o la página /blob/main/...gguf)."))
         if re.search(r"-\d{5}-of-\d{5}\.gguf$", fname):
-            raise MapleError(_("Modelos partidos en varios .gguf todavía no están soportados."))
+            raise KasaiiError(_("Modelos partidos en varios .gguf todavía no están soportados."))
     else:
         url, fname = None, local.name
 
@@ -418,13 +418,13 @@ def add_custom(cfg: dict, paths: Paths, source: str, rep: Reporter, alias: Optio
     except gguf.GGUFError as e:
         if is_url:
             delete_file(ref, paths)
-        raise MapleError(_('El fichero no es un GGUF válido: {e}', e=e))
+        raise KasaiiError(_('El fichero no es un GGUF válido: {e}', e=e))
     rep.log(info.summary())
     if require_ternary and not info.is_ternary:
         if not rep.confirm(_("'{fname}' no parece un modelo ternario (no tiene tensores TQ1_0/TQ2_0/Q2_0).\n¿Quieres registrarlo igualmente?", fname=fname), default=False):
             if is_url and rep.confirm(_("¿Borrar el fichero descargado?"), default=True):
                 delete_file(ref, paths)
-            raise MapleError(_("Modelo no añadido."))
+            raise KasaiiError(_("Modelo no añadido."))
 
     entry.update(arch=info.arch, ternary=info.is_ternary, size=f"{ref.path.stat().st_size / 2**30:.1f} GiB",
                  params_b=round(info.total_params / 1e9, 1), ternary_pct=round(info.ternary_fraction * 100),

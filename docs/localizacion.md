@@ -5,7 +5,7 @@ cómo se traduce el programa y qué tiene que hacer un servidor MCP para hablar 
 
 ## Qué idioma se usa
 
-| Ajuste (`maple_config.json` → `kasaii.language`) | Resultado |
+| Ajuste (`kasaii_config.json` → `kasaii.language`) | Resultado |
 |---|---|
 | `"auto"` (por defecto) | El idioma del sistema, si es español, inglés, francés o italiano. **Cualquier otro (alemán, sueco, japonés…) → inglés.** |
 | `"es"`, `"en"`, `"fr"`, `"it"` | Ese idioma, sea cual sea el del sistema. |
@@ -27,7 +27,7 @@ Para pruebas, la variable `KASAII_LANGUAGE=en|fr|it|es` se impone al ajuste.
   función de traducción. Si falta una traducción, se muestra el texto en español: nunca sale un hueco ni una clave rara.
 - Hay **dos diccionarios por idioma**, en JSON:
   - `webui/i18n/<idioma>.json`: la WebUI (HTML, JavaScript y los mensajes que genera `app.py`).
-  - `maple_ai/i18n/<idioma>.json`: el programa (mensajes del servidor, registros de tareas, terminal).
+  - `kasaii/i18n/<idioma>.json`: el programa (mensajes del servidor, registros de tareas, terminal).
 - El español no tiene fichero, porque es el idioma del código.
 - **Coste para el usuario: prácticamente cero.** La WebUI incrusta en la página solo el diccionario del idioma
   activo (unos 18 KB), así que no hay peticiones extra ni parpadeo. Fechas, números y plurales los resuelve el
@@ -40,7 +40,7 @@ Para pruebas, la variable `KASAII_LANGUAGE=en|fr|it|es` se impone al ajuste.
 | JavaScript de la WebUI | `tr('Guardado.')`, `tr('Motor: {s}', {s: estado})`, plurales con `tn(n, '{n} hilo', '{n} hilos')` |
 | HTML fijo de la WebUI | Nada: se traducen solos los textos y los atributos `title`, `placeholder`, `aria-label` y `alt`. Si un bloque mezcla texto y etiquetas (`<code>`), lleva `data-i18n-html` y se traduce entero |
 | Python de la WebUI (`app.py`) | `_t("El motor no responde ({u}): {e}", u=url, e=err)` |
-| Programa (`maple_ai/`) | `from .i18n import _` y `_("Descargando {name}", name=n)`; `N_("…")` marca un texto que se traduce más tarde (por ejemplo, las notas de los modelos) |
+| Programa (`kasaii/`) | `from .i18n import _` y `_("Descargando {name}", name=n)`; `N_("…")` marca un texto que se traduce más tarde (por ejemplo, las notas de los modelos) |
 
 Reglas:
 1. Las partes variables van entre llaves con nombre (`{name}`), nunca pegadas con `+`. Así cada idioma puede
@@ -60,7 +60,7 @@ El flujo de publicación (`release.yml`) ejecuta la comprobación: no se publica
 
 ### Añadir otro idioma (por ejemplo, alemán)
 
-1. Añadir `"de"` a `SUPPORTED` en `maple_ai/i18n.py` (con su nombre y bandera) y a `UI_LANGS`/`lang_info()` en
+1. Añadir `"de"` a `SUPPORTED` en `kasaii/i18n.py` (con su nombre y bandera) y a `UI_LANGS`/`lang_info()` en
    `webui/app.py`, y a `LANGS` en `tools/i18n_check.py`.
 2. `python3 tools/i18n_check.py --write` crea `de.json` en las dos carpetas, con todas las claves vacías.
 3. Rellenar los valores y comprobar.

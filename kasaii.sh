@@ -42,4 +42,4 @@ if [[ -z "$PY" ]]; then
 fi
 
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
-exec "$PY" -m maple_ai "$@"
+exec "$PY" -m kasaii "$@"

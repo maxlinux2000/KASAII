@@ -13,12 +13,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: La versión del código coincide con la etiqueta
         run: |
-          v=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)',open('maple_ai/__init__.py').read()).group(1))")
-          test "v$v" = "$GITHUB_REF_NAME" || { echo "maple_ai/__init__.py dice $v pero la etiqueta es $GITHUB_REF_NAME"; exit 1; }
+          v=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)',open('kasaii/__init__.py').read()).group(1))")
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "kasaii/__init__.py dice $v pero la etiqueta es $GITHUB_REF_NAME"; exit 1; }
       - name: Comprobaciones
         run: |
-          python3 -m py_compile maple_ai/*.py webui/app.py
-          python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','maple_ai/catalog.json','maple_ai/default_config.json')]"
+          python3 -m py_compile kasaii/*.py webui/app.py
+          python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','kasaii/catalog.json','kasaii/default_config.json')]"
           python3 tools/i18n_check.py      # falla si falta alguna traducción
       - name: Paquete
         run: |

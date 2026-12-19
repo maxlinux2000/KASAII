@@ -1,6 +1,6 @@
 """Rutas, configuración (JSON) y overrides por variables de entorno.
 
-Prioridad: variables de entorno > $IA_DIR/maple_config.json > default_config.json
+Prioridad: variables de entorno > $IA_DIR/kasaii_config.json > default_config.json
 Todo el estado vive en IA_DIR, así el código puede estar en un sitio de solo
 lectura (por ejemplo, dentro de un AppImage).
 """
@@ -52,7 +52,7 @@ class Paths:
 
     def __init__(self, base: Optional[Path] = None):
         self.base = Path(base).expanduser().resolve() if base else default_ia_dir()
-        self.config = self.base / "maple_config.json"
+        self.config = self.base / "kasaii_config.json"
         self.models = self.base / "Modelos"
         self.engine = self.base / "engine"          # binarios precompilados
         self.src = self.base / "llama.cpp"          # compilación desde código (compatible con la versión anterior)
@@ -60,7 +60,7 @@ class Paths:
         self.logs = self.base / "logs"
         self.run = self.base / "run"
         self.downloads = self.base / "downloads"
-        self.marker = self.base / ".installed-by-maple-ai"
+        self.marker = self.base / ".installed-by-kasaii"
         self.pidfile = self.run / "server.pid"
         self.server_log = self.logs / "server.log"
         self.engine_commit = self.base / "engine-commit.txt"
@@ -73,6 +73,12 @@ class Paths:
     def ensure(self) -> None:
         for d in (self.base, self.models, self.logs, self.run):
             d.mkdir(parents=True, exist_ok=True)
+        old = self.base / ".installed-by-maple-ai"          # nombre del marcador hasta 2.7.0
+        if old.exists() and not self.marker.exists():
+            try:
+                old.rename(self.marker)
+            except OSError:
+                pass
 
 
 # ----------------------------------------------------------------------------- JSON
@@ -88,7 +94,7 @@ def _deep_merge(base: dict, over: dict) -> dict:
 
 
 def _from_legacy(old: dict) -> dict:
-    """Convierte el maple_config.json de los scripts bash al formato nuevo."""
+    """Convierte el kasaii_config.json de los scripts bash al formato nuevo."""
     new: dict[str, Any] = {}
     m = old.get("model", {})
     maple: dict[str, Any] = {}
@@ -106,7 +112,23 @@ def _from_legacy(old: dict) -> dict:
     return new
 
 
+def env_compat(name: str) -> Optional[str]:
+    """Variable KASAII_<NAME>, o la antigua MAPLE_<NAME> si solo está esa."""
+    return os.environ.get(f"KASAII_{name}") or os.environ.get(f"MAPLE_{name}") or None
+
+
+def _migrate_config_name(paths: Paths) -> None:
+    """maple_config.json (hasta 2.7.0) → kasaii_config.json."""
+    old = paths.base / "maple_config.json"
+    if old.exists() and not paths.config.exists():
+        try:
+            old.rename(paths.config)
+        except OSError:
+            pass
+
+
 def load_config(paths: Paths) -> dict:
+    _migrate_config_name(paths)
     default = json.loads(DEFAULT_CONFIG_FILE.read_text(encoding="utf-8"))
     user: dict = {}
     if paths.config.exists():
@@ -140,8 +162,8 @@ _LEGACY_ENV = {"PORT", "THREADS", "CTX", "MAXTOK", "VARIANT", "TEMP", "TOP_P", "
 
 
 def _env(name: str, conv=str) -> Any:
-    """MAPLE_<NAME> (recomendado) o, por compatibilidad, <NAME>. None si no hay valor válido."""
-    candidates = [f"MAPLE_{name}"]
+    """KASAII_<NAME> (recomendado) o, por compatibilidad, MAPLE_<NAME> y <NAME>. None si no hay valor válido."""
+    candidates = [f"KASAII_{name}", f"MAPLE_{name}"]
     if name in _LEGACY_ENV and not IS_WINDOWS:
         candidates.append(name)
     for i, key in enumerate(candidates):
@@ -151,7 +173,7 @@ def _env(name: str, conv=str) -> Any:
         try:
             return conv(v)
         except (TypeError, ValueError):
-            if i == 0:
+            if i <= 1:
                 raise SystemExit(_('❌ Valor no válido en {key}={v}', key=key, v=repr(v)))
     return None
 
@@ -249,6 +271,17 @@ def settings(cfg: dict) -> Settings:
 
 
 def running_from_appimage() -> Optional[str]:
+    """Ruta del AppImage si este proceso se lanzó desde uno (sin instalar en IA_DIR/app/runtime)."""
+    return os.environ.get("APPIMAGE") or None
+
+
+def packaged() -> bool:
     """KASAII empaquetado (AppImage, KASAII.app o instalador de Windows): se actualiza descargando
     el paquete nuevo desde la página de la release, no sustituyendo su código."""
-    return os.environ.get("APPIMAGE") or os.environ.get("KASAII_PACKAGED") or None
+    return bool(os.environ.get("KASAII_PACKAGED") or os.environ.get("APPIMAGE"))
+
+
+def packaged_launcher() -> Optional[str]:
+    """Lanzador estable que instala el AppImage en IA_DIR/app/kasaii (lo usan los iconos)."""
+    p = os.environ.get("KASAII_LAUNCHER")
+    return p if p and os.path.isfile(p) and os.access(p, os.X_OK) else None

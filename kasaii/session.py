@@ -19,7 +19,7 @@ from typing import Callable, Iterator, Optional
 from .i18n import _
 from . import engine, mcpctl, models, server
 from .config import Paths, load_config, settings
-from .util import MapleError, Reporter
+from .util import KasaiiError, Reporter
 
 _lock = threading.Lock()
 _wake_lock = threading.Lock()
@@ -158,7 +158,7 @@ def boot_job(rep: Reporter) -> None:
         if not mcpctl.is_up(m):
             try:
                 mcpctl.start(paths, m.key, rep)
-            except MapleError as e:
+            except KasaiiError as e:
                 rep.warn(str(e).splitlines()[0])
                 errs.append(m.key)
         done += 1
@@ -259,7 +259,7 @@ def _new_mcp(paths: Paths, rep: Reporter) -> None:
             try:
                 mcpctl.start(paths, s.key, rep)
                 _event(_('Servidor MCP nuevo: {display_name} (arrancado)', display_name=s.display_name))
-            except MapleError as e:
+            except KasaiiError as e:
                 _event(_('Servidor MCP nuevo: {display_name} — no arrancó', display_name=s.display_name))
                 rep.warn(str(e).splitlines()[0])
         else:
@@ -316,7 +316,7 @@ def wake_events(timeout: float = 300) -> Iterator[dict]:
         if server.health(s) is None and not server.read_pid(paths):
             try:
                 server.start(paths, cfg, _LogRep(), wait=0.5)
-            except MapleError as e:
+            except KasaiiError as e:
                 yield {"type": "error", "message": _("No se pudo arrancar el motor: {e}", e=e)}
                 return
     last = 0.0

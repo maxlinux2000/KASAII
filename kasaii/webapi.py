@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 import time
 import traceback
@@ -17,7 +18,7 @@ from typing import Any, Callable, Optional
 from .i18n import _
 from . import __version__, catalog, debate, i18n, engine, gguf, installer, legacy, mcpctl, models, server, session, shortcuts, store, updates, webui
 from .config import (DEFAULT_CONFIG_FILE, Paths, cpu_arch, load_config, os_name, save_config, settings)
-from .util import Cancelled, MapleError, Reporter, human_size, ram_total_bytes
+from .util import Cancelled, KasaiiError, Rate, Reporter, human_size, progress_text, ram_total_bytes
 
 # --------------------------------------------------------------------------- tareas
 
@@ -33,12 +34,19 @@ class Job:
         self.started = time.time()
         self.ended: Optional[float] = None
         self.lock = threading.Lock()
+        self.logfile: Optional[Path] = None   # logs/tareas.log: el registro queda aunque se cierre la WebUI
 
     def add(self, line: str) -> None:
         with self.lock:
             if len(self.lines) == self.lines.maxlen:
                 self.first += 1
             self.lines.append(line)
+            if self.logfile:
+                try:
+                    with open(self.logfile, "a", encoding="utf-8") as f:
+                        f.write(line.rstrip("\n") + "\n")
+                except OSError:
+                    self.logfile = None
 
     def snapshot(self, since: int = 0) -> dict:
         with self.lock:
@@ -54,14 +62,16 @@ class JobReporter(Reporter):
         super().__init__()
         self.job = job
         self.answers = answers or {}
+        self._rate = Rate()
 
     def log(self, msg: str = "") -> None:
         for line in str(msg).splitlines() or [""]:
             self.job.add(line)
 
     def progress(self, done, total, label=""):
-        self.job.progress = {"done": done, "total": total, "label": label,
-                             "text": f"{human_size(done)} / {human_size(total)}" if total else human_size(done)}
+        speed, eta = self._rate.update(done, total, label)
+        self.job.progress = {"done": done, "total": total, "label": label, "speed": speed, "eta": eta,
+                             "text": progress_text(done, total, speed, eta)}
 
     def progress_done(self):
         self.job.progress = None
@@ -89,13 +99,21 @@ def _start_job(title: str, fn: Callable[[JobReporter], None], answers: Optional[
     global _job, _reporter
     with _job_lock:
         if _job and _job.state == "running":
-            raise MapleError(_('Ya hay una tarea en curso: {title}', title=_job.title))
+            raise KasaiiError(_('Ya hay una tarea en curso: {title}', title=_job.title))
         job = Job(title)
+        try:
+            p, _c = _paths_cfg()
+            p.logs.mkdir(parents=True, exist_ok=True)
+            job.logfile = p.logs / "tareas.log"
+            if job.logfile.exists() and job.logfile.stat().st_size > 4 * 2**20:   # rota a partir de 4 MiB
+                job.logfile.replace(p.logs / "tareas.log.1")
+        except (OSError, KasaiiError, SystemExit):
+            job.logfile = None
         rep = JobReporter(job, answers)
         _job, _reporter = job, rep
 
     def run():
-        rep.log(f"━━━ {title} ━━━")
+        rep.log(f"━━━ {time.strftime('%Y-%m-%d %H:%M:%S')} · {title} ━━━")
         try:
             fn(rep)
             job.state = "done"
@@ -103,9 +121,11 @@ def _start_job(title: str, fn: Callable[[JobReporter], None], answers: Optional[
         except Cancelled:
             job.state = "cancelled"
             rep.log(_("Cancelado."))
-        except MapleError as e:
+        except KasaiiError as e:
             job.state, job.error = "error", str(e)
             rep.log(f"❌ {e}")
+            if job.logfile:
+                rep.log(_("Registro completo: {path}", path=job.logfile))
         except Exception as e:  # noqa: BLE001
             job.state, job.error = "error", f"{type(e).__name__}: {e}"
             rep.log(traceback.format_exc())
@@ -113,7 +133,7 @@ def _start_job(title: str, fn: Callable[[JobReporter], None], answers: Optional[
             job.progress = None
             job.ended = time.time()
 
-    threading.Thread(target=run, daemon=True, name="maple-job").start()
+    threading.Thread(target=run, daemon=True, name="kasaii-job").start()
     return {"job": job.snapshot()}
 
 
@@ -122,7 +142,7 @@ def _start_job(title: str, fn: Callable[[JobReporter], None], answers: Optional[
 def _paths_cfg() -> tuple[Paths, dict]:
     paths = Paths()
     cfg = load_config(paths)
-    i18n.init(cfg)          # sigue al ajuste aunque se edite maple_config.json a mano
+    i18n.init(cfg)          # sigue al ajuste aunque se edite kasaii_config.json a mano
     return paths, cfg
 
 
@@ -184,7 +204,7 @@ def state() -> dict:
         "active": {"id": active_id, "label": ref.label, "present": ref.present},
         "models": [_model_row(r, active_id, paths, cfg) for r in models.list_models(cfg, paths)],
         "ram_total_gb": round((ram_total_bytes() or 0) / 2**30, 1) or None,
-        "welcome": store.welcome(paths, cfg, e["installed"], ref.present),
+        "wizard": _wizard(paths, cfg, ref, e["installed"], active_id),
         "programs": store.programs(paths, cfg),
         "aux": debate.aux_status(paths, cfg),
         "settings": {sec: {k: cfg.get(sec, {}).get(k) for k in keys} for sec, keys in _EDITABLE.items()},
@@ -192,6 +212,31 @@ def state() -> dict:
         "language": language_state(cfg),
         "job": _job.snapshot(since=1 << 60) if _job else None,
     }
+
+
+_TERNARY_QUANT = re.compile(r"\b(TQ1_0|TQ2_0|Q2_0)\b")
+
+
+def _wizard(paths: Paths, cfg: dict, ref, engine_ready: bool, active_id: str) -> dict:
+    w = store.wizard(paths, cfg, engine_ready and ref.present)
+    if "servers" not in w:
+        return w
+    default = f"{models.MAPLE_ID}:{cfg['models'][models.MAPLE_ID].get('variant', 'tq2')}"
+    rows = []
+    for r in models.list_models(cfg, paths):
+        if r.kind == "maple" and not r.id.endswith("_f16"):
+            pass
+        elif r.kind == "catalog" and _TERNARY_QUANT.search(str(r.meta.get("quant") or "")):
+            pass
+        else:
+            continue
+        row = _model_row(r, active_id, paths, cfg)
+        row["recommended"] = r.id == default
+        rows.append(row)
+    rows.sort(key=lambda x: (not x["recommended"], x["kind"] != "maple", x["label"]))
+    w.update(models=rows, engine_installed=engine_ready, default=default,
+             engine_method=engine.default_method())
+    return w
 
 
 def language_state(cfg: dict) -> dict:
@@ -205,7 +250,7 @@ def save_language(body: dict) -> dict:
     """Cambia el idioma de KASAII y reinicia los servidores MCP que arrancó KASAII, para que reciban el nuevo KASAII_LANG."""
     value = str(body.get("language") or "auto").lower()
     if value != "auto" and value not in i18n.SUPPORTED:
-        raise MapleError(i18n._("Idioma no válido: {v}", v=value))
+        raise KasaiiError(i18n._("Idioma no válido: {v}", v=value))
     paths, cfg = _paths_cfg()
     old = i18n.resolve(cfg)
     cfg.setdefault("kasaii", {})["language"] = value
@@ -219,7 +264,7 @@ def save_language(body: dict) -> dict:
                 mcpctl.stop(paths, key, rep)
                 try:
                     mcpctl.start(paths, key, rep)
-                except MapleError as e:
+                except KasaiiError as e:
                     rep.warn(str(e).splitlines()[0])
         out.update(_start_job(i18n._("Reiniciar los servidores MCP en el nuevo idioma"), job))
     return out
@@ -246,18 +291,18 @@ def _coerce(sec: str, key: str, v: Any) -> Any:
         if key in floats:
             return float(v)
     except (TypeError, ValueError):
-        raise MapleError(_('Valor no válido para {key}: {v}', key=key, v=repr(v)))
+        raise KasaiiError(_('Valor no válido para {key}: {v}', key=key, v=repr(v)))
     if key in ("start_engine", "start_mcp"):
         return v if isinstance(v, bool) else str(v).lower() in ("1", "true", "sí", "si", "yes", "on")
     if key == "jinja":
         return bool(v) if not isinstance(v, str) else v.lower() in ("1", "true", "sí", "si", "yes")
     if key == "device":
         if v not in ("auto", "cpu", "gpu"):
-            raise MapleError(_("device debe ser auto, cpu o gpu"))
+            raise KasaiiError(_("device debe ser auto, cpu o gpu"))
     if key == "reasoning_format" and v not in ("none", "auto", "deepseek", "deepseek-legacy"):
-        raise MapleError(_("reasoning_format: vacío, none, auto o deepseek"))
+        raise KasaiiError(_("reasoning_format: vacío, none, auto o deepseek"))
     if key == "host" and v not in ("127.0.0.1", "0.0.0.0", "localhost", "::1"):
-        raise MapleError(_("host: 127.0.0.1 (solo este equipo) o 0.0.0.0 (toda la red)"))
+        raise KasaiiError(_("host: 127.0.0.1 (solo este equipo) o 0.0.0.0 (toda la red)"))
     return str(v)
 
 
@@ -270,22 +315,22 @@ def save_settings(body: dict) -> dict:
                 new.setdefault(sec, {})[k] = _coerce(sec, k, v)
     port = new["server"]["port"]
     if not 1024 <= port <= 65535:
-        raise MapleError(_("El puerto del motor debe estar entre 1024 y 65535."))
+        raise KasaiiError(_("El puerto del motor debe estar entre 1024 y 65535."))
     wport = body.get("webui_port")
     if wport not in (None, ""):
         wport = int(wport)
         if not 1024 <= wport <= 65535 or wport == port:
-            raise MapleError(_("El puerto de la WebUI debe estar entre 1024 y 65535 y ser distinto del del motor."))
+            raise KasaiiError(_("El puerto de la WebUI debe estar entre 1024 y 65535 y ser distinto del del motor."))
         if wport != webui.port(paths):
             webui.set_env(paths, "WEBUI_PORT", str(wport))
     se = new.get("session", {})
     if not 0 <= (se.get("engine_idle_minutes") or 0) <= 1440:
-        raise MapleError(_("Minutos de inactividad del motor: de 0 (nunca) a 1440."))
+        raise KasaiiError(_("Minutos de inactividad del motor: de 0 (nunca) a 1440."))
     if se.get("shutdown_minutes") and not 2 <= se["shutdown_minutes"] <= 1440:
-        raise MapleError(_("Apagado sin pestañas abiertas: 0 (nunca) o de 2 a 1440 minutos."))
+        raise KasaiiError(_("Apagado sin pestañas abiertas: 0 (nunca) o de 2 a 1440 minutos."))
     for k, rng in (("context_size", (512, 10_000_000)), ("max_tokens", (16, 1_000_000))):
         if not rng[0] <= new["runtime"][k] <= rng[1]:
-            raise MapleError(_('{k} fuera de rango {rng}', k=k, rng=rng))
+            raise KasaiiError(_('{k} fuera de rango {rng}', k=k, rng=rng))
     save_config(paths, new)
     out: dict = {"ok": True, "webui_port_changed": wport not in (None, "") and wport != webui.port(paths)}
     if body.get("restart") and server.status(paths, new)["running"]:
@@ -332,7 +377,7 @@ def _sync(fn: Callable[[Reporter], Any]) -> dict:
 def handle(method: str, path: str, query: dict, body: dict) -> tuple[int, dict]:
     try:
         return 200, _route(method, path, query, body)
-    except MapleError as e:
+    except KasaiiError as e:
         return 400, {"error": str(e)}
     except Exception as e:  # noqa: BLE001
         return 500, {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]}
@@ -361,12 +406,12 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
             paths, cfg = _paths_cfg()
             ref = models.ref_by_id(cfg, paths, (query.get("id") or [""])[0])
             if not ref.path.is_file():
-                raise MapleError(_("El modelo no está descargado."))
+                raise KasaiiError(_("El modelo no está descargado."))
             try:
                 return {"summary": gguf.read_info(ref.path).summary(), "path": str(ref.path)}
             except (gguf.GGUFError, OSError) as e:
-                raise MapleError(_('No se pudo leer: {e}', e=e))
-        raise MapleError(_('Ruta desconocida: {path}', path=path))
+                raise KasaiiError(_('No se pudo leer: {e}', e=e))
+        raise KasaiiError(_('Ruta desconocida: {path}', path=path))
 
     paths, cfg = _paths_cfg()
     if sub == "/job/cancel":
@@ -503,7 +548,7 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         updates.check(paths, cfg, force=True)
         st = catalog.status(paths, cfg, cat)
         if st.get("error"):
-            raise MapleError(_('No se pudo descargar el catálogo: {error}', error=st['error']))
+            raise KasaiiError(_('No se pudo descargar el catálogo: {error}', error=st['error']))
         return {"ok": True, "catalog": st}
     if sub == "/catalog/seen":
         catalog.mark_seen(paths, cfg)
@@ -518,9 +563,32 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         return _start_job(_('Desinstalar {sid}', sid=sid), lambda rep: catalog.uninstall(*_paths_cfg(), sid, rep, delete_data=delete))
     if sub == "/catalog/install_many":
         ids = body.get("ids") if isinstance(body.get("ids"), list) else []
-        store.welcome_done(paths)
         return _start_job(_("Instalar servidores MCP"), lambda rep: store.install_many(*_paths_cfg(), ids, rep))
-    if sub == "/welcome/dismiss":
+    if sub == "/wizard/model":   # asistente: elegir el modelo, instalar el motor si falta y descargarlo
+        mid = str(body.get("id") or "")
+        models.ref_by_id(cfg, paths, mid)          # error claro si no existe
+
+        def wiz(rep):
+            p, c = _paths_cfg()
+            r = models.ref_by_id(c, p, mid)
+            installer.full_install(p, c, rep, download_model=False, gui=True, with_webui=False,
+                                   with_shortcuts=not shortcuts.installed())
+            p, c = _paths_cfg()
+            if models.requirements(r, p, c)["engine_ok"] is False:
+                rep.step(_("El motor es demasiado antiguo para {label}: se actualiza primero.", label=r.label))
+                engine.install_engine(p, c, rep, gui=True)
+                p, c = _paths_cfg()
+            r = models.set_active(c, p, mid)        # comprueba también la versión del motor
+            models.ensure_model(r, p, rep)
+            p, c = _paths_cfg()
+            if server.status(p, c)["running"]:
+                _restart(rep)
+            else:
+                server.start(p, c, rep)
+                session.touch_engine()
+        return _start_job(_("Preparar KASAII"), wiz, {"servicio antiguo": True})
+
+    if sub == "/wizard/done" or sub == "/welcome/dismiss":
         store.welcome_done(paths)
         return {"ok": True}
     if sub == "/program/install":
@@ -538,7 +606,7 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         threading.Timer(0.5, session.shutdown_all).start()
         return {"ok": True}
 
-    raise MapleError(_('Ruta desconocida: {path}', path=path))
+    raise KasaiiError(_('Ruta desconocida: {path}', path=path))
 
 
 # --------------------------------------------------------------------------- sesión (lo llama app.py)
@@ -548,7 +616,7 @@ def session_boot(shutdown_cb: Callable[[], None]) -> None:
     session.start_watchdog(shutdown_cb, lambda: bool(_job and _job.state == "running"))
     try:
         _start_job(_("Arrancar KASAII"), session.boot_job)
-    except MapleError:
+    except KasaiiError:
         pass
 
 
