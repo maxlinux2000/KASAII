@@ -214,6 +214,28 @@ def state() -> dict:
     }
 
 
+def _wizard_prepare(rep, mid: str) -> None:
+    """Asistente: instala el motor si falta (o si es viejo para el modelo), activa el modelo, lo descarga si no está
+    y arranca el motor."""
+    p, c = _paths_cfg()
+    r = models.ref_by_id(c, p, mid)
+    installer.full_install(p, c, rep, download_model=False, gui=True, with_webui=False,
+                           with_shortcuts=not shortcuts.installed())
+    p, c = _paths_cfg()
+    if models.requirements(r, p, c)["engine_ok"] is False:
+        rep.step(_("El motor es demasiado antiguo para {label}: se actualiza primero.", label=r.label))
+        engine.install_engine(p, c, rep, gui=True)
+        p, c = _paths_cfg()
+    r = models.set_active(c, p, mid)        # comprueba también la versión del motor
+    models.ensure_model(r, p, rep)
+    p, c = _paths_cfg()
+    if server.status(p, c)["running"]:
+        _restart(rep)
+    else:
+        server.start(p, c, rep)
+        session.touch_engine()
+
+
 _TERNARY_QUANT = re.compile(r"\b(TQ1_0|TQ2_0|Q2_0)\b")
 
 
@@ -227,6 +249,8 @@ def _wizard(paths: Paths, cfg: dict, ref, engine_ready: bool, active_id: str) ->
         if r.kind == "maple" and not r.id.endswith("_f16"):
             pass
         elif r.kind == "catalog" and _TERNARY_QUANT.search(str(r.meta.get("quant") or "")):
+            pass
+        elif r.kind == "custom" and r.present:   # un .gguf propio que ya está (importado)
             pass
         else:
             continue
@@ -568,25 +592,23 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         mid = str(body.get("id") or "")
         models.ref_by_id(cfg, paths, mid)          # error claro si no existe
 
-        def wiz(rep):
+        return _start_job(_("Preparar KASAII"), lambda rep: _wizard_prepare(rep, mid), {"servicio antiguo": True})
+
+    if sub == "/pick_file":      # diálogo nativo «Abrir fichero» (la WebUI corre en este mismo equipo)
+        from . import filepick
+        return filepick.pick_file(str(body.get("title") or _("Elige el fichero .gguf del modelo")), "gguf",
+                                  paths.base.parent if paths.base.parent.is_dir() else None)
+
+    if sub == "/wizard/import":  # asistente: usar un .gguf que ya está en el equipo (moverlo o copiarlo a su sitio)
+        src, move = str(body.get("path") or ""), bool(body.get("move", True))
+        if not src:
+            raise KasaiiError(_("Elige un fichero .gguf"))
+
+        def imp(rep):
             p, c = _paths_cfg()
-            r = models.ref_by_id(c, p, mid)
-            installer.full_install(p, c, rep, download_model=False, gui=True, with_webui=False,
-                                   with_shortcuts=not shortcuts.installed())
-            p, c = _paths_cfg()
-            if models.requirements(r, p, c)["engine_ok"] is False:
-                rep.step(_("El motor es demasiado antiguo para {label}: se actualiza primero.", label=r.label))
-                engine.install_engine(p, c, rep, gui=True)
-                p, c = _paths_cfg()
-            r = models.set_active(c, p, mid)        # comprueba también la versión del motor
-            models.ensure_model(r, p, rep)
-            p, c = _paths_cfg()
-            if server.status(p, c)["running"]:
-                _restart(rep)
-            else:
-                server.start(p, c, rep)
-                session.touch_engine()
-        return _start_job(_("Preparar KASAII"), wiz, {"servicio antiguo": True})
+            r = models.import_local(c, p, src, rep, move=move)
+            _wizard_prepare(rep, r.id)
+        return _start_job(_("Preparar KASAII"), imp, {"servicio antiguo": True})
 
     if sub == "/wizard/done" or sub == "/welcome/dismiss":
         store.welcome_done(paths)

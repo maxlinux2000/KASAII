@@ -60,6 +60,8 @@ echo "$VER" > "$APPDIR/usr/VERSION"
 echo "$(date -u +%Y%m%d%H%M%S)-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo local)" > "$APPDIR/usr/BUILD"
 cp "$ROOT/brand/icon-512.png" "$APPDIR/kasaii.png"
 ln -s kasaii.png "$APPDIR/.DirIcon"
+mkdir -p "$APPDIR/usr/share/icons/hicolor/512x512/apps"          # donde lo buscan AppImageLauncher, Gear Lever…
+cp "$ROOT/brand/icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/kasaii.png"
 
 cat > "$APPDIR/kasaii.desktop" <<'EOF'
 [Desktop Entry]
@@ -110,6 +112,12 @@ exec "\$RT/python/bin/python3" -m kasaii "\$@"
 LAUNCH
 chmod 755 "$APP/kasaii-launcher.tmp" && mv "$APP/kasaii-launcher.tmp" "$APP/kasaii-launcher"
 [ -f "$APP/kasaii" ] && rm -f "$APP/kasaii"      # lanzador de 2.7.0 (ahora ~/IA/app/kasaii es la carpeta del programa)
+# icono de KASAII en el propio fichero .AppImage (Nautilus, Nemo, Caja, Thunar: GNOME/Cinnamon/MATE/XFCE no leen el
+# icono interno de un AppImage sin un programa aparte, pero sí este ajuste del fichero)
+if [ -n "$APPIMAGE" ] && command -v gio >/dev/null 2>&1; then
+    cp -f "$HERE/kasaii.png" "$APP/kasaii.png" 2>/dev/null &&
+        gio set "$APPIMAGE" metadata::custom-icon "file://$APP/kasaii.png" >/dev/null 2>&1 || true
+fi
 unset APPIMAGE APPDIR ARGV0 OWD
 exec "$APP/kasaii-launcher" "$@"
 EOF

@@ -94,6 +94,17 @@ KASAII-2.7.0-x86_64.AppImage
   como siempre (binarios `-march=native`, más rápidos).
 - **Otra carpeta:** `IA_DIR=/otra/ruta ./KASAII-*.AppImage` instala y lanza ahí.
 
+## El icono del fichero .AppImage
+
+El icono de KASAII va dentro del AppImage. Cómo se ve el fichero depende del escritorio:
+
+- **GNOME, Cinnamon, MATE, XFCE**: un icono genérico hasta la primera vez que se abre; desde entonces, el de KASAII
+  (el AppImage lo marca con `gio set … metadata::custom-icon`).
+- **KDE (Dolphin)**: el de KASAII si está activada la vista previa de AppImage (kio-extras).
+- **AppImageLauncher, Gear Lever**: lo toman de dentro al integrarlo.
+
+Los iconos del menú y del escritorio que crea KASAII llevan siempre su icono.
+
 ## Problemas típicos
 
 | Síntoma | Solución |

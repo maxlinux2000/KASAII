@@ -1,17 +1,22 @@
-# Al publicar una etiqueta vX.Y.Z se crea la release con kasaii-vX.Y.Z.zip,
-# que es lo que descarga el botón «Actualizar» de KASAII.
+# Al publicar una etiqueta vX.Y.Z se crea la release con:
+#   · kasaii-vX.Y.Z.zip               (lo que descarga el botón «Actualizar» de KASAII instalado desde el código)
+#   · KASAII-X.Y.Z-x86_64.AppImage    (tools/build-appimage.sh, el mismo script que en local) y su .sha256
+# Lanzado a mano (Actions → release → Run workflow) solo construye el AppImage y lo deja como artefacto, sin release:
+# sirve para probarlo antes de etiquetar.
 name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: La versión del código coincide con la etiqueta
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           v=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)',open('kasaii/__init__.py').read()).group(1))")
           test "v$v" = "$GITHUB_REF_NAME" || { echo "kasaii/__init__.py dice $v pero la etiqueta es $GITHUB_REF_NAME"; exit 1; }
@@ -21,12 +26,24 @@ jobs:
           python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','kasaii/catalog.json','kasaii/default_config.json')]"
           python3 tools/i18n_check.py      # falla si falta alguna traducción
       - name: Paquete
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p dist/kasaii
           git archive HEAD | tar -x -C dist/kasaii
           rm -rf dist/kasaii/.github
           cd dist && zip -qr "kasaii-$GITHUB_REF_NAME.zip" kasaii
+      - name: AppImage
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          bash tools/build-appimage.sh dist
+          cd dist && for f in *.AppImage; do sha256sum "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with: {name: appimage, path: "dist/*.AppImage*"}
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
-          files: dist/kasaii-${{ github.ref_name }}.zip
+          files: |
+            dist/kasaii-${{ github.ref_name }}.zip
+            dist/*.AppImage
+            dist/*.AppImage.sha256
           generate_release_notes: true

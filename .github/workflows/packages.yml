@@ -2,7 +2,9 @@
 #   · Linux:   KASAII-<versión>-x86_64.AppImage (tools/build-appimage.sh)
 #   · macOS:   KASAII-macOS-arm64.dmg (Apple Silicon) y KASAII-macOS-x64.dmg (Intel)
 #   · Windows: KASAII-Setup-x64.exe (sin permisos de administrador; se instala en la carpeta del usuario)
-# Se adjuntan a la release de cada etiqueta vX.Y.Z (la misma que crea release.yml).
+# DE MOMENTO SOLO A MANO (Actions → packages → Run workflow): el AppImage lo publica release.yml con cada etiqueta;
+# macOS y Windows se activarán cuando estén probados (entonces: volver a poner «push: tags» aquí y quitar el AppImage
+# de uno de los dos flujos, para no subirlo dos veces).
 #
 # SIN FIRMA (de momento): Windows muestra «Windows protegió su PC» → «Más información» → «Ejecutar de todas formas»;
 # macOS pide la primera vez clic derecho → «Abrir». Para quitar esos avisos hace falta un certificado de firma de
@@ -12,8 +14,6 @@
 # KASAII empaquetado lleva KASAII_PACKAGED=1: el botón «Actualizar» abre la página de la release.
 name: packages
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: AppImage (el mismo script que se usa en local)
         env: {GH_TOKEN: "${{ github.token }}", PY_SERIES: "${{ env.PY_VERSION }}"}
-        run: tools/build-appimage.sh dist
+        run: bash tools/build-appimage.sh dist
       - uses: actions/upload-artifact@v4
         with: {name: linux, path: dist/*.AppImage}
 

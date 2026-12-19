@@ -48,6 +48,14 @@
       servidores MCP; por línea de órdenes y, en Linux, por carpeta de trabajo sin terminal). Se hace en la primera
       ejecución, al reiniciar por versión nueva, en el AppImage antes de instalar/actualizar y en el instalador de
       Windows antes de copiar ficheros.
+- [x] Asistente, «Ya tengo un modelo»: se elige el .gguf con el diálogo nativo del sistema (zenity/kdialog, macOS,
+      Windows; sin ellos, campo para pegar la ruta) y se mueve (o copia) a su sitio. Si es una variante de Maple o un
+      modelo del catálogo (mismo nombre y tamaño), cuenta como descargado; si no, queda como modelo propio. Mismo disco:
+      instantáneo; otro disco: copia con barra y luego borra el original.
+- [x] Icono del AppImage: dentro (`.DirIcon`, `kasaii.png` y `usr/share/icons/hicolor/512x512`) y, tras la primera
+      apertura, también en el propio fichero con `gio set … metadata::custom-icon` (GNOME, Cinnamon, MATE, XFCE).
+- [x] GitHub construye el AppImage con cada etiqueta vX.Y.Z (`release.yml`: zip + AppImage + .sha256 en la misma
+      release; a mano, solo el AppImage como artefacto). `packages.yml` (macOS y Windows) queda solo a mano.
 - [x] `KASAII_PYTHON` y `KASAII_LLAMA_SERVER` en el entorno de los servidores MCP y sus instaladores.
 
 ## Modos de trabajo (prompts de sistema por tarea)
@@ -104,6 +112,51 @@ Cada dato con su fuente entre corchetes: [título, pág. X]. No afirmes lo que n
 lo que añadas de tu conocimiento, márcalo «(fuera del documento)».
 ```
 
+## Memoria de herramientas (mcp-memory)
+
+Propuesta del 19-12-2026: un plugin opcional que recuerda cómo usar bien las herramientas y avisa antes de repetir
+un error. KASAII le envía avisos (`hooks` declarados en su `mcp.json`) y aplica sus respuestas, que son solo texto.
+Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque no haya memoria.
+
+- [ ] **Fase 1 · Base** (siguiente en hacerse):
+  - [ ] `chat_id` creado al enviar (hoy nace al guardar) y `turn_id`; los dos en `/api/chat` y `/api/debate`.
+  - [ ] `mcp_call_tool` devuelve éxito o error además del texto (hoy se adivina por `[tool error]` / `MCP error`).
+  - [ ] Parámetros mal escritos: no ejecutar la herramienta (hoy se ejecuta con `{}`) y devolver al modelo un aviso
+        corto con la forma correcta. KASAII lo comprueba con el `inputSchema` de la herramienta (JSON válido,
+        obligatorios, tipos, valores permitidos), así que vale para todos los servidores sin cambiarlos:
+        `maps.buscar_lugar: falta query. Uso: {"query": "<texto>", "limite": <número entero, opcional>}`
+    - Marcadores (`<texto>`, `<número>`), nunca valores reales: un modelo pequeño copiaría el ejemplo tal cual.
+    - Aviso de unos 300–400 caracteres como máximo (no gastar contexto).
+    - 2 intentos por herramienta y turno; al tercero, el aviso le dice que no la use más y responda con lo que tiene.
+  - [ ] Resumen de las últimas 5 llamadas (herramienta, parámetros recortados, si funcionó) junto al último mensaje del
+        usuario, construido con el `tool_trace` que ya guarda cada respuesta. Nunca dentro de respuestas anteriores.
+  - Lista cuando: el modelo sabe en el turno siguiente qué herramienta usó y si falló.
+- [ ] **Fase 2 · Reglas y freno**: `kasaii/hooks.py` (avisos `turn_start`, `tool_before`, `tool_after`, `turn_end`;
+      500 ms máximo; tras 3 fallos, 1 min sin avisar); freno con lección antes de ejecutar; permiso explícito en la
+      configuración de KASAII y señal visible al aplicar una lección.
+  - Condiciones:
+    - las **reglas fijas** del prompt de sistema solo cambian de vez en cuando (si cambian en cada turno, el motor relee
+      la conversación entera cada vez); las pistas, al final, junto a la pregunta;
+    - el freno solo con lecciones **confirmadas** (las provisionales, como pista), una vez por herramienta y turno, y con
+      un **tope total de rondas** por turno;
+    - `turn_end` también al pulsar «Detener» o si el navegador corta la conexión;
+    - solo direcciones locales; las herramientas de mcp-memory no generan avisos; en debates, solo el autor.
+  - Lista cuando: una lección escrita a mano evita la descarga del mapa, y con la memoria apagada todo sigue igual.
+  - Por comprobar: si un modelo pequeño (Maple) corrige de verdad la llamada al leer la lección.
+- [ ] **Fase 3 · Pausa**: `chat_idle` a los 3 min y `chat_resume` al volver a escribir (en `_watch` de
+      `kasaii/session.py`).
+  - Condición previa: **guardar y restaurar la caché del motor** (`--slot-save-path`) antes de dejar trabajar a la
+    memoria; si no, tras cada pausa el motor relee el chat desde cero (minutos en CPU). Alternativa: `-np 2` (dobla la
+    memoria del contexto).
+  - El trabajo de la memoria no debe impedir que el motor se duerma ni despertarlo sin que nadie lo pida.
+- [ ] **Fase 4 · Control completo**: «No recordar este chat» (sin ningún aviso), borrar los recuerdos al borrar un chat,
+      textos en los cuatro idiomas.
+- Contrato: recomendar que los errores de una herramienta (los de significado, que solo sabe el servidor) sean cortos
+  y digan qué falló y cómo hacerlo bien, con `isError: true`.
+- Contrato: sección nueva para `hooks` en `mcp.json` (formato genérico; un solo plugin autorizado al principio).
+- Decisiones: freno solo con lecciones confirmadas; lo que guarda la memoria de cada resultado, recortado a unos 2 000
+  caracteres (lo que ve el modelo sigue en 12 000).
+
 ## Pendiente
 - [ ] Probar en equipos reales: velocidad de Nemotron en CPU, si llama bien a las herramientas MCP, y el debate
       completo con los modelos de verdad (aquí solo se probó con un motor simulado).
@@ -118,7 +171,8 @@ lo que añadas de tu conocimiento, márcalo «(fuera del documento)».
 - [ ] AppImage: ya probado en Debian 13; falta probarlo en otra distro (Ubuntu 22.04/24.04, Fedora) y la
   actualización con un AppImage más nuevo.
 - [ ] Probar el asistente de primeros pasos con descargas reales (Maple y motor) en una instalación limpia.
-- [ ] Primera ejecución de `packages.yml` al publicar `v2.7.0`: revisar los tres paquetes en sus sistemas.
+- [ ] Primera ejecución de `release.yml` con el AppImage (probar antes a mano: Actions → release → Run workflow).
+- [ ] macOS y Windows (`packages.yml`, ahora solo a mano): probarlos y volver a lanzarlos con las etiquetas.
 - [ ] Probar en macOS y Windows reales la instalación desde el catálogo de todos los servidores (Wikipedia, Calculadora,
       RAG, Mapas, Office, Transcripción de YouTube): hasta ahora solo se han probado en Linux.
 - [ ] Decidir la firma: certificado de firma de código para Windows; Apple Developer Program (99 USD/año) para

@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -41,7 +42,7 @@ def display_notes(notes: str) -> str:
     return _(notes) if notes else ""
 from . import download, gguf
 from .config import Paths, Settings, _env, save_config
-from .util import KasaiiError, Reporter, human_size, ram_total_bytes
+from .util import Cancelled, KasaiiError, Reporter, human_size, ram_total_bytes
 
 MAPLE_ID = "maple"
 
@@ -447,3 +448,96 @@ def remove_custom(cfg: dict, paths: Paths, model_id: str, delete: bool = True) -
     if cfg.get("active_model") == model_id:
         cfg["active_model"] = MAPLE_ID
     save_config(paths, cfg)
+
+
+def _place(src: Path, dest: Path, move: bool, rep: Reporter, label: str) -> None:
+    """Pone src en dest: renombrar si es el mismo disco (instantáneo); si no, copia con barra de progreso y, al mover,
+    borra el original solo cuando la copia está completa."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if move:
+        try:
+            os.replace(src, dest)
+            rep.log(_("Movido a {dest}", dest=dest))
+            return
+        except OSError:
+            pass                                    # otro disco: se copia
+    total = src.stat().st_size
+    tmp = dest.with_name(dest.name + ".part")
+    done = 0
+    with open(src, "rb") as fi, open(tmp, "wb") as fo:
+        while True:
+            buf = fi.read(8 * 2**20)
+            if not buf:
+                break
+            fo.write(buf)
+            done += len(buf)
+            rep.progress(done, total, label)
+            try:
+                rep.check_cancel()
+            except Cancelled:
+                fo.close()
+                tmp.unlink(missing_ok=True)
+                raise
+    os.replace(tmp, dest)
+    rep.log(_("Copiado a {dest}", dest=dest))
+    if move:
+        try:
+            src.unlink()
+        except OSError as e:
+            rep.warn(_("No se pudo borrar el original ({e}): queda también en {src}", e=e, src=src))
+
+
+def import_local(cfg: dict, paths: Paths, source: str, rep: Reporter, move: bool = True) -> ModelRef:
+    """Usa un .gguf que ya está en el equipo en vez de descargarlo. Si es un modelo conocido (variante de Maple o del
+    catálogo), va a su sitio y cuenta como descargado; si no, se registra como modelo propio en Modelos/<id>/."""
+    src = Path(source.strip().strip('"').strip("'")).expanduser()
+    if not src.is_file():
+        raise KasaiiError(_("No existe el fichero: {path}", path=src))
+    if not src.name.lower().endswith(".gguf"):
+        raise KasaiiError(_("El fichero tiene que ser un .gguf"))
+    if re.search(r"-\d{5}-of-\d{5}\.gguf$", src.name, re.I):
+        raise KasaiiError(_("Modelos partidos en varios .gguf todavía no están soportados."))
+    rep.step(_("Comprobando el fichero GGUF"))
+    try:
+        info = gguf.read_info(src)
+    except gguf.GGUFError as e:
+        raise KasaiiError(_('El fichero no es un GGUF válido: {e}', e=e))
+    rep.log(info.summary())
+    if not info.is_ternary:
+        rep.warn(_("'{fname}' no parece un modelo ternario: funcionará, pero puede ir lento sin tarjeta gráfica.",
+                   fname=src.name))
+    size = src.stat().st_size
+    known = None
+    for r in list_models(cfg, paths):
+        if r.kind == "custom" or r.path.name != src.name:
+            continue
+        exact = (r.meta or {}).get("size_bytes")
+        if (exact and size != exact) or (r.min_bytes and size < r.min_bytes):
+            rep.warn(_("Se llama como {label} pero su tamaño no coincide: se registra como modelo propio.", label=r.label))
+            continue
+        known = r
+        break
+    if known:
+        if src.resolve() == known.path.resolve():
+            return known
+        if is_valid(known):
+            rep.log(_("{label} ya estaba en su sitio: no se toca el fichero elegido.", label=known.label))
+            return known
+        rep.step(_("Colocando {label}", label=known.label))
+        _place(src, known.path, move, rep, known.label)
+        sha = (known.meta or {}).get("sha256")
+        if sha:
+            rep.step(_("Comprobando {label}", label=known.label))
+            if file_sha256(known.path, rep) != sha:
+                rep.warn(_("La suma sha256 no coincide con la del catálogo: el fichero puede estar dañado."))
+        return known
+    stem = re.sub(r"\.gguf$", "", src.name, flags=re.I)
+    mid = _slug(stem)
+    dest = paths.models / mid / src.name
+    if src.resolve() != dest.resolve():
+        rep.step(_("Colocando {fname}", fname=src.name))
+        if dest.exists() and dest.stat().st_size == size:
+            rep.log(_("Ya estaba en {dest}", dest=dest))
+        else:
+            _place(src, dest, move, rep, src.name)
+    return add_custom(cfg, paths, str(dest), rep, model_id=mid, require_ternary=False)

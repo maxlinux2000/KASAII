@@ -2238,7 +2238,7 @@ const WZ_FLAGS={
   fr:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#002395"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#ED2939"/></svg>',
   it:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#009246"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#CE2B37"/></svg>'};
 const WZ_LANGS=[['es','Español'],['en','English'],['fr','Français'],['it','Italiano']];
-const wiz={open:false,step:0,lang:null,model:null,checked:null,busy:null,err:null,lines:[]};
+const wiz={open:false,step:0,lang:null,model:null,checked:null,busy:null,err:null,lines:[],imp:{open:false,path:'',move:true,picking:false,avail:true}};
 /* últimas líneas del registro de la tarea (desplegable) cuando algo falla; el registro completo está en logs/tareas.log */
 function logTail(lines){if(!lines||!lines.length)return '';
   return `<details class="wz-log"><summary>${tr('Ver el registro')}</summary><pre>${esc(lines.slice(-30).join('\n'))}</pre></details>`}
@@ -2295,7 +2295,26 @@ function wizCard1(w){
   else if(sel&&!sel.present)extra=`<p class="tb-hint">${w.engine_installed?'':tr('También se instalará el motor que hace funcionar el modelo (llama.cpp).')+(w.engine_method==='source'?' '+tr('Se compila en tu equipo: puede tardar entre 5 y 15 minutos.'):'')+' '}${tr('No se puede seguir hasta que termine la descarga.')}</p>`;
   $('wz-c1').innerHTML=`<h2>${tr('Elige el cerebro de tu IA')}</h2><div class="sub">${tr('Son modelos ternarios: funcionan bien sin tarjeta gráfica. Se descargan una sola vez y todo queda en tu ordenador.')}</div>`+
     (ms.length?ms.map(opt).join(''):'<p class="muted">'+tr('No hay modelos disponibles.')+'</p>')+extra+
-    `<p style="margin-top:12px"><a href="#" class="tb-hint" onclick="event.preventDefault();wizManual()">${tr('Ya tengo un modelo: configurarlo a mano')}</a></p>`}
+    wizImportBox(run)}
+/* «Ya tengo un modelo»: se elige el .gguf con el diálogo del sistema (o se pega la ruta) y se mueve o copia a su sitio */
+function wizImportBox(run){const im=wiz.imp;
+  if(!im.open)return `<p style="margin-top:12px"><a href="#" class="tb-hint" onclick="event.preventDefault();${run?'':'wiz.imp.open=true;wizRender()'}">${tr('Ya tengo un modelo: elegir el fichero .gguf')}</a></p>`;
+  return `<div class="wz-prog" style="margin-top:12px"><div class="l">${tr('Usar un modelo que ya tienes')}</div>
+    ${im.avail?`<div class="tb-row"><button type="button" class="btn" ${im.picking||run?'disabled':''} onclick="wizPick()">📂 ${tr('Elegir el fichero .gguf…')}</button>
+      <span class="tb-hint">${im.picking?tr('Se ha abierto una ventana para elegirlo (puede quedar detrás del navegador).'):''}</span></div>`
+    :`<p class="tb-hint">${tr('Escribe o pega la ruta completa del fichero:')}</p><input type="text" style="width:100%" placeholder="/home/…/modelo.gguf" value="${esc(im.path)}" oninput="wiz.imp.path=this.value">`}
+    ${im.avail&&im.path?`<p style="margin:8px 0;word-break:break-all"><code>${esc(im.path)}</code></p>`:''}
+    <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:13px"><input type="checkbox" ${im.move?'checked':''} onchange="wiz.imp.move=this.checked">
+      <span>${tr('Moverlo a la carpeta de KASAII (si lo desmarcas, se copia y el original se queda donde está)')}</span></label>
+    <div class="tb-row" style="margin-top:10px"><button type="button" class="btn primary" ${im.path.trim()&&!run?'':'disabled'} onclick="wizImport()">${tr('Usar este fichero')}</button>
+      <button type="button" class="btn" onclick="wiz.imp.open=false;wizRender()">${tr('Cancelar')}</button></div></div>`}
+async function wizPick(){const im=wiz.imp;im.picking=true;wizRender();
+  try{const r=await admPost('pick_file',{title:tr('Elige el fichero .gguf del modelo')});
+    if(!r.available)im.avail=false;else if(r.path)im.path=r.path}catch(e){im.avail=false}
+  im.picking=false;wizRender()}
+async function wizImport(){const path=wiz.imp.path.trim();if(!path)return;
+  try{wiz.err=null;wiz.lines=[];wiz.busy='model';wiz.model=null;wiz.imp.open=false;wizRender();
+    await admPost('wizard/import',{path,move:wiz.imp.move})}catch(e){wiz.busy=null;wiz.err=e.message;wiz.imp.open=true;wizRender()}}
 async function wizModel(){const id=wiz.model;if(!id)return;
   try{wiz.err=null;wiz.lines=[];wiz.busy='model';wizRender();await admPost('wizard/model',{id})}catch(e){wiz.busy=null;wiz.err=e.message;wizRender()}}
 function wizTodo(w){if(!wiz.checked)wiz.checked=new Set((w.servers||[]).filter(x=>x.checked&&!x.installed).map(x=>x.id));
@@ -2320,7 +2339,6 @@ function wizCard3(){
     <p>${tr('¿Quieres más herramientas, como los mapas, la Wikipedia sin conexión o las transcripciones de YouTube? Las tienes en la Tienda: el botón de la tiendecita, arriba.')}</p></div>`}
 async function wizFinish(){$('k-wizard').classList.remove('open');wiz.open=false;try{localStorage.removeItem('kasaii-wizard')}catch(e){}
   try{await admPost('wizard/done')}catch(e){}admLoad();setTimeout(()=>{const i=$('input');if(i)i.focus()},100)}
-async function wizManual(){await wizFinish();if(state.open!=='top')togglePanel('top')}
 /* barra de progreso compartida: título arriba; abajo tamaño, %, velocidad y tiempo restante */
 function progPaint(j,pr,l,t,line){
   const p=j.progress;if(!pr||!l||!t)return;
