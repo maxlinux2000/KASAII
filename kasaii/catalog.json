@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-19",
+ "updated": "2026-12-20",
  "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
  "servers": [
   {
@@ -259,6 +259,49 @@
      "-Target",
      "{target}",
      "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "rss",
+   "tier": "extra",
+   "name": {
+    "es": "Noticias RSS",
+    "en": "RSS news",
+    "fr": "Actualités RSS",
+    "it": "Notizie RSS"
+   },
+   "icon": "📰",
+   "description": {
+    "es": "Noticias de agencias y periódicos para tu IA local.",
+    "en": "News from agencies and newspapers for your local AI.",
+    "fr": "Actualités des agences et des journaux pour votre IA locale.",
+    "it": "Notizie da agenzie e giornali per la tua IA locale."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-rss",
+   "ref": "v1.1.0",
+   "folder": "rss",
+   "homepage": "https://github.com/maxlinux2000/mcp-rss",
+   "size": "≈ 30 MB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService",
+     "-y"
     ]
    }
   }

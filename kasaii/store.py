@@ -388,7 +388,10 @@ def _welcome_file(paths: Paths) -> Path:
 def needs_setup(e: dict, m: Optional[dict] = None) -> bool:
     """¿Pide una configuración inicial tras instalarse (elegir mapa, Wikipedia…)? Lo dice el catálogo
     («needs_setup») o la ficha kasaii.json («setup»)."""
-    return bool(e.get("needs_setup") or (m or {}).get("setup"))
+    s = (m or {}).get("setup")
+    if isinstance(s, dict):              # formato de las fichas: "setup": {"needed": true|false, "summary": {…}}
+        s = s.get("needed")
+    return bool(e.get("needs_setup") or s is True)
 
 
 def _welcome_done(paths: Paths) -> bool:

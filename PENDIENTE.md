@@ -56,6 +56,9 @@
       apertura, también en el propio fichero con `gio set … metadata::custom-icon` (GNOME, Cinnamon, MATE, XFCE).
 - [x] GitHub construye el AppImage con cada etiqueta vX.Y.Z (`release.yml`: zip + AppImage + .sha256 en la misma
       release; a mano, solo el AppImage como artefacto). `packages.yml` (macOS y Windows) queda solo a mano.
+- [x] Fichas con `"setup": {"needed": false}` (Calculadora, Office, YouTube, RSS): KASAII las tomaba por «necesita
+      configuración» y las habría quitado del asistente al guardar su ficha. Ahora lee `setup.needed`.
+- [x] mcp-rss v1.1.0 en la tienda, como «extra» (revisado: contrato, seguridad, instalación y herramientas en Linux).
 - [x] `KASAII_PYTHON` y `KASAII_LLAMA_SERVER` en el entorno de los servidores MCP y sus instaladores.
 
 ## Modos de trabajo (prompts de sistema por tarea)
@@ -174,7 +177,7 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
 - [ ] Primera ejecución de `release.yml` con el AppImage (probar antes a mano: Actions → release → Run workflow).
 - [ ] macOS y Windows (`packages.yml`, ahora solo a mano): probarlos y volver a lanzarlos con las etiquetas.
 - [ ] Probar en macOS y Windows reales la instalación desde el catálogo de todos los servidores (Wikipedia, Calculadora,
-      RAG, Mapas, Office, Transcripción de YouTube): hasta ahora solo se han probado en Linux.
+      RAG, Mapas, Office, Transcripción de YouTube, Noticias RSS): hasta ahora solo se han probado en Linux.
 - [ ] Decidir la firma: certificado de firma de código para Windows; Apple Developer Program (99 USD/año) para
       firmar y notarizar en macOS.
 - [ ] Debate: que el usuario pueda escribir en mitad del debate (tercer participante).
