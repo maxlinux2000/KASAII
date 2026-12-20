@@ -121,31 +121,38 @@ Propuesta del 19-12-2026: un plugin opcional que recuerda cómo usar bien las he
 un error. KASAII le envía avisos (`hooks` declarados en su `mcp.json`) y aplica sus respuestas, que son solo texto.
 Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque no haya memoria.
 
-- [ ] **Fase 1 · Base** (siguiente en hacerse):
-  - [ ] `chat_id` creado al enviar (hoy nace al guardar) y `turn_id`; los dos en `/api/chat` y `/api/debate`.
-  - [ ] `mcp_call_tool` devuelve éxito o error además del texto (hoy se adivina por `[tool error]` / `MCP error`).
-  - [ ] Parámetros mal escritos: no ejecutar la herramienta (hoy se ejecuta con `{}`) y devolver al modelo un aviso
-        corto con la forma correcta. KASAII lo comprueba con el `inputSchema` de la herramienta (JSON válido,
-        obligatorios, tipos, valores permitidos), así que vale para todos los servidores sin cambiarlos:
-        `maps.buscar_lugar: falta query. Uso: {"query": "<texto>", "limite": <número entero, opcional>}`
-    - Marcadores (`<texto>`, `<número>`), nunca valores reales: un modelo pequeño copiaría el ejemplo tal cual.
-    - Aviso de unos 300–400 caracteres como máximo (no gastar contexto).
-    - 2 intentos por herramienta y turno; al tercero, el aviso le dice que no la use más y responda con lo que tiene.
-  - [ ] Resumen de las últimas 5 llamadas (herramienta, parámetros recortados, si funcionó) junto al último mensaje del
-        usuario, construido con el `tool_trace` que ya guarda cada respuesta. Nunca dentro de respuestas anteriores.
-  - Lista cuando: el modelo sabe en el turno siguiente qué herramienta usó y si falló.
-- [ ] **Fase 2 · Reglas y freno**: `kasaii/hooks.py` (avisos `turn_start`, `tool_before`, `tool_after`, `turn_end`;
-      500 ms máximo; tras 3 fallos, 1 min sin avisar); freno con lección antes de ejecutar; permiso explícito en la
-      configuración de KASAII y señal visible al aplicar una lección.
-  - Condiciones:
-    - las **reglas fijas** del prompt de sistema solo cambian de vez en cuando (si cambian en cada turno, el motor relee
-      la conversación entera cada vez); las pistas, al final, junto a la pregunta;
-    - el freno solo con lecciones **confirmadas** (las provisionales, como pista), una vez por herramienta y turno, y con
-      un **tope total de rondas** por turno;
-    - `turn_end` también al pulsar «Detener» o si el navegador corta la conexión;
-    - solo direcciones locales; las herramientas de mcp-memory no generan avisos; en debates, solo el autor.
+- [x] **Fase 1 · Base** (20-12-2026):
+  - [x] `chat_id` creado al enviar (`ensureChatId`) y `turn_id` por turno; los dos en `/api/chat` y `/api/debate` y
+        hasta `agent_stream` (en el debate, solo el autor).
+  - [x] `mcp_call` devuelve `{text, ok}`; el evento `tool_result` lleva `ok` (y `args_error`); `tool_start` lleva el
+        servidor y el nombre original. Se guardan en el `tool_trace` del chat; ❌ en el registro si falló.
+  - [x] Parámetros: se comprueban con el `inputSchema` (JSON válido, obligatorios, tipos, valores permitidos;
+        arreglos inofensivos como «5» → 5). Si están mal, no se ejecuta y el modelo recibe la forma correcta con
+        marcadores (máx. 380 caracteres); al 2.º fallo, que no insista; al 3.º, ya no se ejecuta en esa respuesta.
+  - [x] Resumen de las 5 últimas llamadas (con el motivo si fallaron) en el mensaje del usuario; se guarda con él
+        (`tools_note`), así el historial no cambia de un turno a otro y se conserva la caché del motor.
+  - Por probar con Maple de verdad: que en el turno siguiente use el resumen y que corrija tras el aviso de uso.
+- [ ] **Fase 2 · «Última Thule»** (diseño del 20-12-2026): la memoria interviene solo cuando hace falta, nunca en
+      cada llamada. Orden de construcción por utilidad:
+  1. **Tras un fallo** (automático): cuando una herramienta devuelve `ok: false` (fase 1), KASAII pregunta a la
+     memoria si tiene una lección y la añade al error que recibe el modelo. Sin ninguna espera cuando todo va bien.
+  2. **Registro pasivo**: `tool_after` y `turn_end` en segundo plano (cola por plugin, en orden); `turn_end` también
+     al pulsar «Detener». La memoria aprende de lo que pasó sin depender de lo que cuente el modelo.
+  3. **Herramienta «consultar la memoria»** que el modelo usa si duda: una herramienta MCP normal del plugin.
+  4. **Freno selectivo**: al empezar el turno, la memoria da la lista corta de herramientas con lección confirmada
+     (p. ej. «mapas: descargar»); solo antes de esas consulta KASAII (máx. 500 ms) y, si hay lección, no ejecuta y se
+     la da al modelo como resultado. Una vez por herramienta y turno, y máx. 2 rondas extra por respuesta. Es lo
+     único que cubre el error que no falla (descargar otra vez un mapa que ya está).
+  - Reglas fijas opcionales: se toman en el primer turno y se guardan en el chat (así no cambia el prompt de sistema
+    y se conserva la caché del motor). Pistas, si las hay: con la pregunta y guardadas en ese mensaje.
+  - `kasaii/hooks.py`: `hooks` en `mcp.json`, solo direcciones locales, un único plugin autorizado, token del propio
+    servidor; 500 ms máx.; tras 3 fallos seguidos, 1 min sin avisar; recortes (reglas 1500, pistas 1000, lección 500).
+  - Interfaz: permiso explícito en ⚙️ Configuración (en la configuración de KASAII, no en `mcp.json`); señal en la
+    respuesta cuando se aplica una lección, con su texto; aviso si la memoria no responde.
+  - Las herramientas del propio plugin no generan avisos; en debates, solo el autor.
+  - Plugin de prueba mínimo con lecciones escritas a mano, para probar sin depender de mcp-memory.
   - Lista cuando: una lección escrita a mano evita la descarga del mapa, y con la memoria apagada todo sigue igual.
-  - Por comprobar: si un modelo pequeño (Maple) corrige de verdad la llamada al leer la lección.
+  - Por comprobar: si Maple obedece la lección (medirlo pronto con el plugin de prueba).
 - [ ] **Fase 3 · Pausa**: `chat_idle` a los 3 min y `chat_resume` al volver a escribir (en `_watch` de
       `kasaii/session.py`).
   - Condición previa: **guardar y restaurar la caché del motor** (`--slot-save-path`) antes de dejar trabajar a la

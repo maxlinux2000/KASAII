@@ -627,6 +627,13 @@ def mcp_list_tools(server):
     return tools
 
 
+def mcp_call(server, name, arguments) -> dict:
+    """Llamada a una herramienta: {"text": …, "ok": bool}. ok=False si el servidor marca isError, si responde con un
+    error JSON-RPC o si no se pudo llamar (antes solo se sabía por cómo empezaba el texto)."""
+    text = mcp_call_tool(server, name, arguments)
+    return {"text": text, "ok": not text.startswith(("[tool error]", "MCP error:", "MCP call failed:"))}
+
+
 def mcp_call_tool(server, name, arguments):
     try:
         data = _mcp_rpc(server, "tools/call", {"name": name, "arguments": arguments or {}}, timeout=90)
@@ -876,7 +883,7 @@ def build_openai_tools(servers, with_web=False):
     tools, routing = [], {}
     if with_web:
         tools.append(WEB_TOOL)
-        routing["web_search"] = {"web": True}
+        routing["web_search"] = {"web": True, "schema": WEB_TOOL["function"]["parameters"], "tool": "web_search"}
     for srv in servers:
         for t in mcp_list_tools(srv):
             if not isinstance(t, dict) or t.get("_error") or not t.get("name"):
@@ -890,30 +897,124 @@ def build_openai_tools(servers, with_web=False):
             schema = t.get("inputSchema") or t.get("input_schema") or {"type": "object", "properties": {}}
             tools.append({"type": "function", "function": {
                 "name": full, "description": (t.get("description") or name)[:500], "parameters": schema}})
-            routing[full] = {"server": srv, "tool": name}
+            routing[full] = {"server": srv, "tool": name, "schema": schema}
     return tools, routing
 
 
-def _run_tool(route, name, args, web):
+def _run_tool(route, name, args, web) -> dict:
+    """{"text": …, "ok": bool}"""
     if not route:
-        return f"Unknown tool: {name}"
+        return {"text": _t("La herramienta {name} no existe.", name=name), "ok": False}
     if route.get("web"):
-        q = str(args.get("query") or "").strip()
-        if not q:
-            return "web_search: falta 'query'."
         try:
-            return web_search(q, web.get("engine"), web.get("n"))
+            return {"text": web_search(str(args.get("query") or "").strip(), web.get("engine"), web.get("n")), "ok": True}
         except Exception as e:
-            return f"web_search error: {e}"
-    return mcp_call_tool(route["server"], route["tool"], args)
+            return {"text": f"web_search error: {e}", "ok": False}
+    return mcp_call(route["server"], route["tool"], args)
+
+
+# ── Parámetros de las herramientas: se comprueban con su inputSchema antes de llamarlas ──
+TOOL_ARG_TRIES = 2          # intentos con parámetros mal escritos por herramienta y respuesta
+USAGE_MAX = 380             # el aviso de uso no debe comerse el contexto
+def _ph(t: str) -> str:
+    """Marcador de un tipo, en el idioma de la interfaz."""
+    return {"string": _t("<texto>"), "integer": _t("<número entero>"), "number": _t("<número>"),
+            "boolean": _t("<true|false>"), "array": _t("[…]"), "object": _t("{…}")}.get(t, _t("<texto>"))
+
+
+def _ptype(p: dict) -> str:
+    t = p.get("type")
+    if isinstance(t, list):
+        t = next((x for x in t if x != "null"), "string")
+    return t if isinstance(t, str) else "string"
+
+
+def tool_usage(schema: dict) -> str:
+    """Forma de llamar a la herramienta, con marcadores y nunca con valores de verdad (un modelo pequeño copiaría
+    el ejemplo tal cual): {"query": "<texto>", "limit": <número entero, opcional>}."""
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    req = [k for k in (schema.get("required") or []) if k in props]
+    parts = []
+    for k in req + [k for k in props if k not in req]:
+        p = props[k] if isinstance(props[k], dict) else {}
+        if isinstance(p.get("enum"), list) and p["enum"]:
+            ph = "<" + _t("uno de: {v}", v=", ".join(str(x) for x in p["enum"][:8])) + ">"
+        else:
+            ph = _ph(_ptype(p))
+        if k not in req:
+            enum = isinstance(p.get("enum"), list) and p["enum"]
+            ph = ph[:-1] + ", " + _t("opcional") + ">" if ph.endswith(">") and not enum else ph + " (" + _t("opcional") + ")"
+        parts.append(f'"{k}": ' + (f'"{ph}"' if _ptype(p) == "string" and not p.get("enum") else ph))
+    return "{" + ", ".join(parts) + "}"
+
+
+def _coerce(v, t):
+    """Arreglos inofensivos de lo que suelen mandar los modelos pequeños: «5» por 5, «true» por true."""
+    if t == "integer" and isinstance(v, str) and re.fullmatch(r"\s*-?\d+\s*", v):
+        return int(v)
+    if t == "number" and isinstance(v, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", v):
+        return float(v)
+    if t == "boolean" and isinstance(v, str) and v.strip().lower() in ("true", "false"):
+        return v.strip().lower() == "true"
+    if t == "string" and isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return v
+
+
+def check_args(schema, raw):
+    """(args, problema). problema=None si se puede llamar a la herramienta."""
+    if isinstance(raw, dict):
+        args = raw
+    else:
+        try:
+            args = json.loads(raw or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return {}, _t("los parámetros no son un JSON válido")
+    if not isinstance(args, dict):
+        return {}, _t("los parámetros tienen que ser un objeto JSON")
+    schema = schema if isinstance(schema, dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    ok_types = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
+    args = dict(args)
+    for k, v in list(args.items()):
+        p = props.get(k)
+        if not isinstance(p, dict):
+            if schema.get("additionalProperties") is False:
+                return args, _t("no existe el parámetro «{k}»", k=k)
+            continue
+        t = _ptype(p)
+        if v is None and "null" in (p.get("type") if isinstance(p.get("type"), list) else []):
+            continue
+        v = args[k] = _coerce(v, t)
+        want = ok_types.get(t)
+        if want and (not isinstance(v, want) or (t in ("integer", "number") and isinstance(v, bool))):
+            return args, _t("«{k}» tiene que ser {t}", k=k, t=_ph(t))
+        if isinstance(p.get("enum"), list) and p["enum"] and v not in p["enum"]:
+            return args, _t("«{k}» tiene que ser uno de: {v}", k=k, v=", ".join(str(x) for x in p["enum"][:8]))
+    missing = [k for k in (schema.get("required") or []) if k not in args or args[k] in (None, "")]
+    if missing:
+        return args, _t("falta «{k}»", k="», «".join(missing))
+    return args, None
+
+
+def args_notice(name, schema, problem, tries_left: int) -> str:
+    msg = _t("{tool}: {p}. No se ha ejecutado. Uso: {u}", tool=name, p=problem, u=tool_usage(schema or {}))
+    if len(msg) > USAGE_MAX:
+        msg = msg[:USAGE_MAX - 1] + "…"
+    if tries_left <= 0:
+        msg += " " + _t("No vuelvas a usar esta herramienta en esta respuesta: contesta al usuario con lo que tengas.")
+    return msg
 
 
 def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384,
-                 url=None, model=None, extra=None, system_extra=None):
+                 url=None, model=None, extra=None, system_extra=None, ids=None):
     """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done).
-    url/model/extra/system_extra: para los turnos del debate (otro motor e instrucciones de su papel)."""
+    url/model/extra/system_extra: para los turnos del debate (otro motor e instrucciones de su papel).
+    ids: {"chat_id", "turn_id"} de este turno (para la memoria de herramientas, fase 2)."""
     t_start = time.perf_counter()
     web = web or {}
+    ids = ids or {}
+    bad_args: dict[str, int] = {}      # parámetros mal escritos, por herramienta, en esta respuesta
     try:
         by_id = {s["id"]: s for s in discover_mcp_servers()}
         tools, routing = build_openai_tools([by_id[i] for i in enabled_ids if i in by_id], bool(web.get("enabled")))
@@ -959,17 +1060,28 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
                 {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
                 for c in end["tool_calls"]]})
             for c in end["tool_calls"]:
-                try:
-                    args = json.loads(c["arguments"] or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                args = args if isinstance(args, dict) else {}
                 route = routing.get(c["name"]) or {}
-                is_map = bool(route.get("server")) and route["server"]["id"] == maps_id and route["tool"] in MAP_VIEW_TOOLS
-                yield {"type": "tool_start", "id": c["id"], "name": c["name"], "arguments": args, "map_tool": is_map}
-                out = _run_tool(routing.get(c["name"]), c["name"], args, web)
-                yield {"type": "tool_result", "id": c["id"], "result": out}
-                messages.append({"role": "tool", "tool_call_id": c["id"], "content": out[:MAX_TOOL_CHARS]})
+                args, problem = check_args(route.get("schema"), c["arguments"])
+                is_map = (not problem and bool(route.get("server")) and route["server"]["id"] == maps_id
+                          and route["tool"] in MAP_VIEW_TOOLS)
+                yield {"type": "tool_start", "id": c["id"], "name": c["name"], "arguments": args, "map_tool": is_map,
+                       "server": (route.get("server") or {}).get("id") or ("web" if route.get("web") else None),
+                       "tool": route.get("tool") or c["name"]}
+                if not route:
+                    res = _run_tool(None, c["name"], args, web)
+                elif problem:
+                    # parámetros mal escritos: no se ejecuta; el modelo recibe la forma correcta (2 intentos)
+                    bad_args[c["name"]] = bad_args.get(c["name"], 0) + 1
+                    res = {"text": args_notice(c["name"], route.get("schema"), problem,
+                                               TOOL_ARG_TRIES - bad_args[c["name"]]), "ok": False, "args_error": True}
+                elif bad_args.get(c["name"], 0) > TOOL_ARG_TRIES:
+                    res = {"text": _t("{tool}: ya no se ejecuta en esta respuesta. Contesta al usuario con lo que tengas.",
+                                      tool=c["name"]), "ok": False, "args_error": True}
+                else:
+                    res = _run_tool(route, c["name"], args, web)
+                yield {"type": "tool_result", "id": c["id"], "result": res["text"], "ok": res["ok"],
+                       **({"args_error": True} if res.get("args_error") else {})}
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": res["text"][:MAX_TOOL_CHARS]})
         el = time.perf_counter() - t_start
         yield {"type": "stats", "stats": {"elapsed_s": round(el, 3), "completion_tokens": comp, "prompt_tokens": prompt, "ctx": num_ctx,
                                           "tokens_per_second": round(comp / gen, 2) if gen > 0 else 0}}
@@ -996,7 +1108,7 @@ def _debate_tools(role, enabled_ids):
     return [i for i in avail if i in want or i.split("-")[-1] in want]
 
 
-def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096, num_ctx=16384, context=None):
+def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096, num_ctx=16384, context=None, ids=None):
     """Debate por turnos: el autor responde (con herramientas), el revisor critica, el autor corrige…
     hasta el veredicto «aprobado» o el número de rondas de la receta. Solo pasan de uno a otro las
     respuestas finales (nunca el razonamiento interno). Con poca RAM los modelos se turnan en memoria."""
@@ -1038,7 +1150,8 @@ def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096,
         out = []
         extra = {"chat_template_kwargs": role["chat_template_kwargs"]} if role.get("chat_template_kwargs") else None
         gen = agent_stream(msgs, tools, use_web, temperature, max_tokens, num_ctx=num_ctx,
-                           url=eng["url"], model=eng["model"], extra=extra, system_extra=role.get("system"))
+                           url=eng["url"], model=eng["model"], extra=extra, system_extra=role.get("system"),
+                           ids=ids if role_key == "author" else None)     # el revisor no cuenta para la memoria
         try:
             for ev in gen:
                 t = ev.get("type")
@@ -1661,7 +1774,7 @@ function metaHtml(m){const s=m.stats,x=(m.stopped?'<span>'+tr('⏹ detenido')+'<
   return s?`<span>${s.tokens_per_second??'—'} t/s</span><span>${s.completion_tokens??'—'} tokens</span><span>${s.elapsed_s??'—'} s</span>`+x:x}
 function toolsHtml(m){
   const tt=m.tool_trace||[];if(!tt.length)return '';
-  const items=tt.map(t=>`<details class="acc nested"><summary>🔧 ${esc(t.tool)}${t.result==null?' ⏳':''}</summary><div class="acc-body"><div class="acc-label">${tr('Argumentos')}</div><pre>${esc(JSON.stringify(t.arguments||{},null,2))}</pre><div class="acc-label">${tr('Resultado')}</div><pre>${esc(t.result??'…')}</pre></div></details>`).join('');
+  const items=tt.map(t=>`<details class="acc nested"><summary>${t.ok===false?'❌':'🔧'} ${esc(t.tool)}${t.result==null?' ⏳':''}${t.args_error?' <span class="tb-hint">'+tr('parámetros mal escritos: no se ejecutó')+'</span>':''}</summary><div class="acc-body"><div class="acc-label">${tr('Argumentos')}</div><pre>${esc(JSON.stringify(t.arguments||{},null,2))}</pre><div class="acc-label">${tr('Resultado')}</div><pre>${esc(t.result??'…')}</pre></div></details>`).join('');
   return `<details class="acc"${m._toolsOpen?' open':''}><summary>🛠️ Tools (${tt.length})${tt.some(t=>t.result==null)?' ⏳':''}</summary><div class="acc-body">${items}</div></details>`}
 function paintAssistant(d,m){
   d.querySelector('.meta').innerHTML=metaHtml(m);
@@ -1730,11 +1843,35 @@ function sendMessage(){
   $('input').value='';autosize();state.messages.push({role:'user',content:t});runSend()}
 function runSend(){if(dbtOn())runDebate();else runChat()}
 /* historial que se envía al modelo: sin las críticas del revisor ni las versiones superadas del autor */
-function chatHist(){return state.messages.filter(m=>!(m.role==='assistant'&&!(m.content||'').trim())&&m.agent!=='reviewer'&&!m.superseded).map(({role,content})=>({role,content}))}
+function chatHist(){return state.messages.filter(m=>!(m.role==='assistant'&&!(m.content||'').trim())&&m.agent!=='reviewer'&&!m.superseded)
+  .map(m=>({role:m.role,content:m.role==='user'&&m.tools_note?(m.content||'')+'\n\n'+m.tools_note:m.content}))}
+/* el chat tiene identificador desde el primer envío (antes nacía al guardarlo) */
+function ensureChatId(){if(state.chatId)return state.chatId;
+  const u=state.messages.find(m=>m.role==='user');
+  state.chatId=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+  state.chatTitle=((u&&u.content)||'').replace(/\s+/g,' ').trim().slice(0,60)||'Chat';state.chatCreated=Date.now()/1000;return state.chatId}
+const newTurnId=()=>'t'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+const TOOL_FAIL=/^(\[tool error\]|MCP error:|MCP call failed:)/;
+/* resumen de las 5 últimas llamadas a herramientas de este chat, para el mensaje del usuario que se va a enviar.
+   Va con la pregunta (no dentro de respuestas anteriores) y se guarda con ella: así no cambia de un turno a otro. */
+function toolsNote(){
+  const last=[...state.messages].reverse().find(m=>m.role==='user');if(!last||last.tools_note!==undefined)return;
+  const calls=[];
+  for(const m of state.messages){if(m===last)break;
+    if(m.role!=='assistant'||m.agent==='reviewer'||m.superseded)continue;
+    for(const t of m.tool_trace||[])if(t.result!=null)calls.push(t)}
+  const lines=calls.slice(-5).map(t=>{
+    let a='';try{a=JSON.stringify(t.arguments||{})}catch(e){}
+    if(a.length>80)a=a.slice(0,79)+'…';
+    const ok=t.ok!==undefined?t.ok:!TOOL_FAIL.test(String(t.result||''));
+    const why=ok?'':' — '+String(t.result||'').replace(/\s+/g,' ').slice(0,90);
+    return `- ${t.tool} ${a} → ${ok?tr('bien'):tr('error')}${why}`});
+  last.tools_note=lines.length?'['+tr('KASAII · herramientas usadas antes en este chat:')+'\n'+lines.join('\n')+']':''}
 async function runChat(){
   state.busy=true;document.body.classList.add('busy');setSendMode(true);
-  const hist=chatHist();
-  const m={role:'assistant',content:'',thinking:'',tool_trace:[],_live:true};
+  ensureChatId();toolsNote();
+  const hist=chatHist(),turnId=newTurnId();
+  const m={role:'assistant',content:'',thinking:'',tool_trace:[],_live:true,turn_id:turnId};
   state.messages.push(m);renderMessages();scheduleSave();
   const box=$('messages'),el=box.lastElementChild;$('status-text').textContent=tr('Generando…');
   const ctrl=new AbortController();state.abort=ctrl;
@@ -1748,8 +1885,8 @@ async function runChat(){
     case 'round':if(ev.n>0){if(m.content)m.content+='\n\n';if(m.thinking)m.thinking+='\n\n'}break;
     case 'thinking':tick();m.thinking+=ev.text;break;
     case 'content':tick();m.content+=ev.text;break;
-    case 'tool_start':m.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null});if(ev.map_tool&&!mapOpened){mapOpened=true;toggleMapPane(true)}break;
-    case 'tool_result':{const t=m.tool_trace.find(x=>x.id===ev.id);if(t)t.result=ev.result;break}
+    case 'tool_start':m.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null,server:ev.server,tname:ev.tool});if(ev.map_tool&&!mapOpened){mapOpened=true;toggleMapPane(true)}break;
+    case 'tool_result':{const t=m.tool_trace.find(x=>x.id===ev.id);if(t){t.result=ev.result;t.ok=ev.ok!==false;if(ev.args_error)t.args_error=true}break}
     case 'stats':{const s=ev.stats;m.stats=s;m._live=false;
       $('stats-live').textContent=`${s.tokens_per_second??'—'} t/s · ${s.completion_tokens??'—'} tok · ${s.elapsed_s??'—'}s`;
       $('last-stats').textContent=`prompt ${s.prompt_tokens??'—'} / ctx ${fmtCtx(s.ctx||ctxValue())} · completion ${s.completion_tokens??'—'}`;break}
@@ -1761,7 +1898,7 @@ async function runChat(){
   try{
     const tv=parseFloat(val('temp'));
     const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
-      body:JSON.stringify({messages:hist,num_ctx:ctxValue(),
+      body:JSON.stringify({messages:hist,num_ctx:ctxValue(),chat_id:state.chatId,turn_id:turnId,
         enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),
         temperature:Number.isNaN(tv)?0.6:tv,
         web:{enabled:$('web-toggle').checked,engine:val('web-engine').trim(),n:parseInt(val('web-n'))||3}})});
@@ -1915,13 +2052,13 @@ let saveT=null;
 function chatPayload(){
   return state.messages.filter(m=>!(m.role==='assistant'&&!m.content&&!m.thinking&&!(m.tool_trace||[]).length&&!m.error)).map(m=>{
     const o={role:m.role,content:m.content||''};
-    for(const k of ['thinking','tool_trace','stats','error','stopped','notice','agent','round','rounds','debate','verdict','ainfo','superseded','debateEnd'])if(m[k]&&(!Array.isArray(m[k])||m[k].length))o[k]=m[k];
+    for(const k of ['thinking','tool_trace','stats','error','stopped','notice','agent','round','rounds','debate','verdict','ainfo','superseded','debateEnd','turn_id'])if(m[k]&&(!Array.isArray(m[k])||m[k].length))o[k]=m[k];
+    if(m.role==='user'&&typeof m.tools_note==='string')o.tools_note=m.tools_note;
     if(m._context)o._context=true;return o})}
 function scheduleSave(){clearTimeout(saveT);saveT=setTimeout(saveChatNow,500)}
 async function saveChatNow(){
   clearTimeout(saveT);const msgs=chatPayload();if(!msgs.some(m=>m.role==='user'))return;
-  if(!state.chatId){state.chatId=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
-    state.chatTitle=(msgs.find(m=>m.role==='user').content||'').replace(/\s+/g,' ').trim().slice(0,60)||'Chat';state.chatCreated=Date.now()/1000}
+  ensureChatId();
   try{await api('/api/chats/'+state.chatId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:state.chatTitle,created:state.chatCreated,messages:msgs})});
     if(state.open==='hist')refreshHist()}catch(e){console.error('guardar chat:',e)}}
 function fmtDate(s){return fmtDT(s*1000)}
@@ -2519,7 +2656,8 @@ async function dbtPrepare(id){
   try{await admPost('model/prepare',{id});dbtClose();$('status-text').textContent=tr('Preparando el agente revisor: mira el progreso arriba.')}catch(e){admErr(e)}}
 async function runDebate(){
   state.busy=true;document.body.classList.add('busy');setSendMode(true);
-  const hist=chatHist(),box=$('messages'),did=Date.now().toString(36);
+  ensureChatId();toolsNote();
+  const hist=chatHist(),box=$('messages'),did=Date.now().toString(36),turnId=newTurnId();
   let roles={},cur=null,rounds=0,el=null,sched=false;
   const ctrl=new AbortController();state.abort=ctrl;$('status-text').textContent=tr('Debatiendo…');
   const paint=()=>{if(sched||!cur)return;sched=true;requestAnimationFrame(()=>{sched=false;if(!el)return;
@@ -2538,8 +2676,8 @@ async function runDebate(){
       case 'round':if(ev.n>0){if(cur.content)cur.content+='\n\n';if(cur.thinking)cur.thinking+='\n\n'}break;
       case 'thinking':cur.wake=null;cur.thinking+=ev.text;break;
       case 'content':cur.wake=null;cur.content+=ev.text;break;
-      case 'tool_start':cur.wake=null;cur.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null});break;
-      case 'tool_result':{const t=cur.tool_trace.find(x=>x.id===ev.id);if(t)t.result=ev.result;break}
+      case 'tool_start':cur.wake=null;cur.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null,server:ev.server,tname:ev.tool});break;
+      case 'tool_result':{const t=cur.tool_trace.find(x=>x.id===ev.id);if(t){t.result=ev.result;t.ok=ev.ok!==false;if(ev.args_error)t.args_error=true}break}
       case 'stats':cur.stats=ev.stats;break;
       case 'notice':cur.notice=ev.text;break;
       case 'verdict':cur.verdict=ev.value;break;
@@ -2548,7 +2686,7 @@ async function runDebate(){
   try{
     const tv=parseFloat(val('temp'));
     const res=await fetch('/api/debate',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
-      body:JSON.stringify({messages:hist,num_ctx:ctxValue(),recipe:val('dbt-recipe'),
+      body:JSON.stringify({messages:hist,num_ctx:ctxValue(),recipe:val('dbt-recipe'),chat_id:state.chatId,turn_id:turnId,
         enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),temperature:Number.isNaN(tv)?0.6:tv,
         web:{enabled:$('web-toggle').checked,engine:val('web-engine').trim(),n:parseInt(val('web-n'))||3}})});
     if(!res.ok){const d=await res.json().catch(()=>({}));throw new Error(d.error||res.statusText)}
@@ -2889,6 +3027,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "messages required"}); return
         enabled = payload.get("enabled_mcp")
         enabled = [str(x) for x in enabled] if isinstance(enabled, list) else []
+        ids = {k: str(payload[k]) for k in ("chat_id", "turn_id")      # identifican el chat y el turno
+               if isinstance(payload.get(k), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", payload[k])}
         web = payload.get("web") if isinstance(payload.get("web"), dict) else {}
         try:
             t = payload.get("temperature")
@@ -2918,9 +3058,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not task:
                     self._emit({"type": "error", "message": "task required"}); self._emit({"type": "done"}); return
                 gen = debate_stream(task, str(payload.get("recipe") or "autor-revisor"), enabled, web, temperature,
-                                    max_tokens, num_ctx=num_ctx, context=clean[:-1][-6:])
+                                    max_tokens, num_ctx=num_ctx, context=clean[:-1][-6:], ids=ids)
             else:
-                gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx)
+                gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx, ids=ids)
             try:
                 for ev in gen:
                     self._emit(ev)
