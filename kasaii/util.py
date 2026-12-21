@@ -261,16 +261,27 @@ def process_cmdline_full(pid: int) -> str:
     return process_cmdline(pid)
 
 
-def list_processes() -> list[tuple[int, str, str]]:
-    """(pid, línea de órdenes, carpeta de trabajo o «») de los procesos de este usuario que se pueden leer."""
-    out: list[tuple[int, str, str]] = []
+def split_cmdline(cmd: str) -> list[str]:
+    """Argumentos de una línea de órdenes (macOS/Windows solo dan el texto entero)."""
+    import shlex
+    try:
+        return [a.strip('"') for a in shlex.split(cmd, posix=not IS_WINDOWS)]
+    except ValueError:
+        return cmd.split()
+
+
+def list_processes() -> list[tuple[int, str, str, list[str]]]:
+    """(pid, línea de órdenes, carpeta de trabajo o «», argumentos) de los procesos de este usuario que se pueden leer."""
+    out: list[tuple[int, str, str, list[str]]] = []
     try:
         if IS_LINUX:
             for d in Path("/proc").iterdir():
                 if not d.name.isdigit():
                     continue
                 try:
-                    cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                    raw = (d / "cmdline").read_bytes()
+                    argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+                    cmd = " ".join(argv)
                     try:
                         cwd = os.readlink(d / "cwd")
                         # con terminal (tty_nr ≠ 0) es algo interactivo del usuario: su carpeta no cuenta
@@ -279,7 +290,7 @@ def list_processes() -> list[tuple[int, str, str]]:
                     except (OSError, IndexError):
                         cwd = ""
                     if cmd:
-                        out.append((int(d.name), cmd, cwd))
+                        out.append((int(d.name), cmd, cwd, argv))
                 except OSError:
                     continue
         elif IS_MAC:
@@ -287,7 +298,7 @@ def list_processes() -> list[tuple[int, str, str]]:
             for ln in txt.splitlines() if rc == 0 else []:
                 pid, _sep, cmd = ln.strip().partition(" ")
                 if pid.isdigit():
-                    out.append((int(pid), cmd.strip(), ""))
+                    out.append((int(pid), cmd.strip(), "", split_cmdline(cmd.strip())))
         elif IS_WINDOWS:
             rc, txt = capture(["powershell", "-NoProfile", "-Command",
                                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
@@ -295,7 +306,7 @@ def list_processes() -> list[tuple[int, str, str]]:
             for ln in txt.splitlines() if rc == 0 else []:
                 pid, _sep, cmd = ln.partition("\t")
                 if pid.strip().isdigit() and cmd.strip():
-                    out.append((int(pid), cmd.strip(), ""))
+                    out.append((int(pid), cmd.strip(), "", split_cmdline(cmd.strip())))
     except OSError:
         pass
     return out

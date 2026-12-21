@@ -59,6 +59,11 @@
 - [x] Fichas con `"setup": {"needed": false}` (Calculadora, Office, YouTube, RSS): KASAII las tomaba por «necesita
       configuración» y las habría quitado del asistente al guardar su ficha. Ahora lee `setup.needed`.
 - [x] mcp-rss v1.1.0 en la tienda, como «extra» (revisado: contrato, seguridad, instalación y herramientas en Linux).
+- [x] Botón de interfaces de la cabecera (📚 DOC · 📰 News · …): cada nombre abre su propia pestaña del panel
+      (antes abría siempre la primera); la misma otra vez, lo cierra.
+- [x] Cierre de procesos viejos más preciso: solo por el programa y su script (WebUI = Python con `IA/webui/app.py`;
+      motor = `llama-server` de IA; MCP = ejecutable o script dentro de `IA/MCP`), nunca por cualquier texto de la línea
+      de órdenes. Antes un `nano ~/IA/MCP/…` o un `tail -f ~/IA/webui/…` del usuario se habría cerrado.
 - [x] `KASAII_PYTHON` y `KASAII_LLAMA_SERVER` en el entorno de los servidores MCP y sus instaladores.
 
 ## Modos de trabajo (prompts de sistema por tarea)
@@ -168,6 +173,9 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
+- [ ] Exportar la conversación entera a un fichero `.txt` o al portapapeles: preguntas, respuestas, razonamientos y
+      herramientas con sus datos (parámetros y resultado de cada llamada, y si falló). Botón en el chat; el `.txt` con
+      el título del chat y la fecha en el nombre.
 - [ ] Probar en equipos reales: velocidad de Nemotron en CPU, si llama bien a las herramientas MCP, y el debate
       completo con los modelos de verdad (aquí solo se probó con un motor simulado).
 - [ ] macOS Intel: la b13368 ya no trae `llama-…-bin-macos-x64`; KASAII cae en la última bNNNN que lo tenga.

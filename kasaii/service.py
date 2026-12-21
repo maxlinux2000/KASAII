@@ -75,6 +75,11 @@ _INTERACTIVE = {"bash", "sh", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nano
                 "dolphin", "thunar", "nemo", "git", "top", "htop"}
 
 
+# programas que ejecutan servidores MCP y la WebUI (el script va como primer argumento)
+_INTERPRETERS = ("python", "pythonw", "node", "deno", "bun", "java", "ruby", "perl", "php", "uv", "uvx",
+                 "bash", "sh", "dash", "zsh", "powershell", "pwsh")
+
+
 def stale_processes(paths: Paths) -> list[tuple[int, str]]:
     """Procesos de KASAII de esta carpeta IA: la WebUI, los llama-server y los servidores MCP (por su línea de
     órdenes o, en Linux, por su carpeta de trabajo). Nunca el proceso actual ni sus padres."""
@@ -89,13 +94,23 @@ def stale_processes(paths: Paths) -> list[tuple[int, str]]:
     except OSError:
         pass
     found = []
-    for pid, cmd, cwd in list_processes():
-        if pid in mine:
+    for pid, cmd, cwd, argv in list_processes():
+        if pid in mine or not argv:
             continue
-        c, w = norm(cmd), norm(cwd).rstrip("/") + "/"
-        exe = os.path.basename(cmd.split()[0]).lower() if cmd.split() else ""
-        by_cwd = cwd and w.startswith(mcp) and w != mcp and exe.lstrip("-") not in _INTERACTIVE
-        if webui_app in c or ("llama-server" in c.lower() and base in c) or mcp in c or by_cwd:
+        a0 = norm(argv[0])
+        exe = os.path.basename(a0).lower()
+        script = norm(next((a for a in argv[1:] if not a.startswith("-")), ""))   # primer argumento que no es opción
+        interp = exe.startswith(_INTERPRETERS)
+        w = norm(cwd).rstrip("/") + "/"
+        # solo por el programa y su script, nunca por cualquier texto de la línea de órdenes: un «nano ~/IA/MCP/…»
+        # o un «tail -f ~/IA/webui/…» del usuario no son de KASAII
+        if ((interp and script == webui_app)                                                    # la WebUI
+                or (exe.startswith("llama-server") and (a0.startswith(base) or base in norm(cmd)))  # motores
+                or (interp and os.path.basename(script).lower().startswith("llama-server") and script.startswith(base))
+                or a0.startswith(mcp)                                                           # python de su venv…
+                or (interp and script.startswith(mcp))                                          # …o su script
+                or (cwd and w.startswith(mcp) and w != mcp and exe.lstrip("-") not in _INTERACTIVE
+                    and (interp or a0.startswith(mcp)))):                                       # Linux: su carpeta
             found.append((pid, cmd))
     return found
 

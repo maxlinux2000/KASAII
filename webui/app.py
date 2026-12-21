@@ -1362,6 +1362,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
 .wz-prog{margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
 .wz-prog progress{width:100%;height:12px;accent-color:var(--accent2)}
 .wz-prog .t{font-size:12.5px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+#apps-pill .ap-item{padding:0 2px;border-radius:4px}#apps-pill .ap-item:hover{text-decoration:underline}
 .wz-log{margin-top:8px}.wz-log summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
 .wz-log pre{max-height:220px;overflow:auto;font-size:11.5px;line-height:1.4;background:var(--bg2,#111);color:var(--text);padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin:6px 0 0}
 .wz-prog .l{font-size:13.5px;font-weight:600;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1545,7 +1546,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
       <span class="k-logo" title="KASAII — Casa · IA · Interfaz"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(-5 -4.5) scale(0.172)" class="k-ink"><path d="M70,392 C92,300 112,236 140,196 L236,196 C262,236 290,300 318,392 Z"/><path d="M152,196 L224,196 L214,176 L162,176 Z"/><path d="M40,170 L188,92 L336,170 Q188,196 40,170 Z"/><path d="M188,92 L198,97 L188,74 L178,97 Z"/></g><path class="k-shu" d="M33,63 Q44,30 63,1 Q53,38 33,63 Z"/></svg><span>KAS<span class="k-ai">AI</span>I</span></span>
       <span class="pill" id="model-pill" onclick="togglePanel('top')" title="Modelos y motor">maple-preview</span>
       <span class="pill" id="mcp-count">0 MCP</span>
-      <span class="pill" id="apps-pill" style="cursor:pointer" onclick="togglePanel('left')" title="Biblioteca RAG y otras interfaces de los servidores MCP">📚 RAG</span>
+      <span class="pill" id="apps-pill" style="cursor:pointer" onclick="appsPillClick(event)" title="Biblioteca RAG y otras interfaces de los servidores MCP">📚 RAG</span>
       <button type="button" class="btn" id="map-btn" onclick="toggleMapPane()" title="Mostrar/ocultar el mapa">🗺️ Mapa</button>
       <span style="margin-left:auto;color:var(--muted)" id="stats-live">—</span>
       <button type="button" class="btn" id="new-chat" onclick="newChat()" title="Empezar una conversación nueva">＋ Nuevo chat</button>
@@ -1713,7 +1714,8 @@ async function appsLoad(){
   state.apps=d.apps||[];
   if(d.boot){if(state.boot&&state.boot!==d.boot){location.reload();return}state.boot=d.boot}
   const icon=a=>a.icon||(a.key==='rag'?'📚':'🧩');
-  $('apps-pill').textContent=state.apps.length?state.apps.map(a=>(a.up?'':'○ ')+icon(a)+' '+a.display_name).join(' · '):'📚 RAG';
+  // cada nombre abre su propia pestaña del panel (antes todo el botón abría la primera)
+  $('apps-pill').innerHTML=state.apps.length?state.apps.map(a=>`<span class="ap-item" data-app="${esc(a.key)}">${a.up?'':'○ '}${esc(icon(a))} ${esc(a.display_name)}</span>`).join(' · '):'📚 RAG';
   if(!state.apps.some(a=>a.key===state.appSel))state.appSel=state.apps.length?state.apps[0].key:null;
   const sel=state.apps.find(a=>a.key===state.appSel);
   $('apps-head').textContent='🧩';
@@ -1722,6 +1724,11 @@ async function appsLoad(){
   appsShow();
 }
 function appsPick(k){state.appSel=k;appsLoad()}
+function appsPillClick(ev){
+  const it=ev.target.closest&&ev.target.closest('[data-app]'),k=it&&it.dataset.app;
+  if(!k){togglePanel('left');return}
+  if(state.open==='left'&&state.appSel===k){togglePanel('left');return}   // la misma pestaña: se cierra
+  state.appSel=k;if(state.open!=='left')togglePanel('left');else appsLoad()}
 function appUrl(a){const u=new URL(a.web_url);u.searchParams.set('embed','kasaii');if(a.rev)u.searchParams.set('v',a.rev);u.searchParams.set('theme',document.documentElement.dataset.theme||'dark');u.searchParams.set('lang',LANG);return u.href}
 function appsShow(){
   const a=state.apps.find(x=>x.key===state.appSel),fr=$('apps-frame'),msg=$('apps-msg');
