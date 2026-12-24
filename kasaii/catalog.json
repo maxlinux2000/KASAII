@@ -322,7 +322,7 @@
     "it": "Allerte meteo ufficiali dell'AEMET, con le loro zone."
    },
    "repo": "https://github.com/maxlinux2000/mcp-meteo",
-   "ref": "v0.2.1",
+   "ref": "v0.2.3",
    "folder": "meteo",
    "homepage": "https://github.com/maxlinux2000/mcp-meteo",
    "size": "≈ 1 MB",
