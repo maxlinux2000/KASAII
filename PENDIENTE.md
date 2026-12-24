@@ -1,6 +1,10 @@
 # Pendiente para la próxima versión de KASAII
 
 ## Hecho en 2.7.0
+- Catálogo 24-12: rag v0.17.1 (nombre «DOC · Mis documentos para la IA»), maps v1.4.1 (capas de otros servidores),
+  youtube-transcript v1.3.2 («YouTube: transcripción y vídeos», biblioteca para ver sin conexión, uso personal) y
+  **mcp-meteo v0.2.1 nuevo en «extra»**: avisos de AEMET; su capa sale en Mapas (probado de punta a punta: aviso dentro,
+  «sin avisos» en Madrid y «fuera de la zona» en Lisboa).
 - [x] Barra de progreso en la cabecera mientras corre una tarea; «Arrancar KASAII» informa de sus pasos reales
       (cada servidor MCP y el motor hasta que el modelo está cargado, como mucho 2 min).
 - [x] Asistente de primeros pasos (sustituye al cartel de bienvenida): idioma con banderas → modelo ternario (con
@@ -202,6 +206,16 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
       (`"apt": ["tesseract-ocr"]`, `"apt": ["ocrmypdf"]`) y enlaces de descarga, para que KASAII pueda instalarlos.
 - [ ] Más modelos en el catálogo si hacen falta (p. ej. Bonsai 2.5 27B Q2_0 como revisor para equipos con GPU o
       Apple Silicon; Qwen3-Coder 30B-A3B para una receta de revisión de código).
+- [ ] Modelos a vigilar (revisados el 22-12-2026; ahora no funcionan con el llama.cpp oficial):
+  - **TernaryNet/T-Inkling2-Mini-GGUF**: interesante. 7,78 GB en un solo fichero, llamadas a herramientas, Apache-2.0
+    (+ política de uso de Thinking Machines), 82,9 de media frente a 84,7 del original. Necesita la versión modificada
+    de llama.cpp de TernaryNet (rama `inkling`), solo en código fuente; sin cifras en CPU; razona mucho.
+  - **TernaryNet/T-Qwen4-35B-A3B-GGUF**: descartado salvo cambios. Unos 31,9 GB en dos ficheros (pide ~32 GB de RAM
+    libres), versión modificada de llama.cpp (rama `qwen4`), y respuestas que no terminan sobre todo en otros idiomas.
+  - **Bonsai 2.5 27B `PTQ1_0`** (5,99 GB frente a 7,67 de `Q2_0`): necesita la versión de llama.cpp de PrismML.
+  - Volver a mirarlo si: sus tipos de cuantización entran en el llama.cpp oficial (como pasó con `Q2_0`), o publican
+    binarios compilados para CPU. Para lo segundo haría falta en KASAII un **motor por modelo** (campo `engine` en el
+    catálogo: repositorio, versión y binarios propios en `IA/engine/<nombre>`), sin compilar en el equipo del usuario.
 
 ## Decisiones
 - mcp-sandbox (contenedor Linux con internet para la IA) **no entra en la tienda**: al usuario de casa u oficina

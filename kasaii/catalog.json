@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-20",
+ "updated": "2026-12-24",
  "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
  "servers": [
   {
@@ -93,10 +93,10 @@
    "id": "rag",
    "tier": "recommended",
    "name": {
-    "es": "RAG local (documentos)",
-    "en": "Local RAG (documents)",
-    "fr": "RAG local (documents)",
-    "it": "RAG locale (documenti)"
+    "es": "DOC · Mis documentos para la IA",
+    "en": "DOC · My documents for the AI",
+    "fr": "DOC · Mes documents pour l'IA",
+    "it": "DOC · I miei documenti per l'IA"
    },
    "icon": "📚",
    "description": {
@@ -106,7 +106,7 @@
     "it": "Cerca nei tuoi PDF, TXT e MD con ricerca ibrida e OCR, in locale."
    },
    "repo": "https://github.com/maxlinux2000/mcp-rag",
-   "ref": "v0.15.0",
+   "ref": "v0.17.1",
    "folder": "rag",
    "homepage": "https://github.com/maxlinux2000/mcp-rag",
    "size": "≈ 2 GB",
@@ -153,7 +153,7 @@
     "it": "Mappe offline: trova luoghi, calcola percorsi A→B e usa il tuo GPS USB."
    },
    "repo": "https://github.com/maxlinux2000/mcp-maps",
-   "ref": "v1.2.1",
+   "ref": "v1.4.1",
    "folder": "maps",
    "homepage": "https://github.com/maxlinux2000/mcp-maps",
    "size": "≈ 1–9 GB",
@@ -224,20 +224,20 @@
    "id": "youtube-transcript",
    "tier": "extra",
    "name": {
-    "es": "Transcripción de YouTube",
-    "en": "YouTube Transcript",
-    "fr": "Transcription YouTube",
-    "it": "Trascrizione YouTube"
+    "es": "YouTube: transcripción y vídeos",
+    "en": "YouTube: transcripts and videos",
+    "fr": "YouTube : transcription et vidéos",
+    "it": "YouTube: trascrizioni e video"
    },
    "icon": "📝",
    "description": {
-    "es": "El texto original de un vídeo de YouTube, sin traducciones.",
-    "en": "The original text of a YouTube video, never a translation.",
-    "fr": "Le texte original d'une vidéo YouTube, jamais une traduction.",
-    "it": "Il testo originale di un video di YouTube, mai una traduzione."
+    "es": "Lee la transcripción de un vídeo y guarda tus listas de YouTube para verlas sin conexión.",
+    "en": "Reads a video's transcript and saves your YouTube playlists to watch offline.",
+    "fr": "Lit la transcription d'une vidéo et enregistre vos listes YouTube pour les regarder hors ligne.",
+    "it": "Legge la trascrizione di un video e salva le tue playlist di YouTube per guardarle offline."
    },
    "repo": "https://github.com/maxlinux2000/mcp-youtube-transcript",
-   "ref": "v1.0.0",
+   "ref": "v1.3.2",
    "folder": "youtube-transcript",
    "homepage": "https://github.com/maxlinux2000/mcp-youtube-transcript",
    "size": "≈ 0.4 GB",
@@ -302,6 +302,48 @@
      "{target}",
      "-NoService",
      "-y"
+    ]
+   }
+  },
+  {
+   "id": "meteo",
+   "tier": "extra",
+   "name": {
+    "es": "Meteo",
+    "en": "Meteo",
+    "fr": "Météo",
+    "it": "Meteo"
+   },
+   "icon": "🌦️",
+   "description": {
+    "es": "Avisos meteorológicos oficiales de AEMET, con sus zonas.",
+    "en": "Official AEMET weather warnings, with their areas.",
+    "fr": "Alertes météo officielles de l'AEMET, avec leurs zones.",
+    "it": "Allerte meteo ufficiali dell'AEMET, con le loro zone."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-meteo",
+   "ref": "v0.2.1",
+   "folder": "meteo",
+   "homepage": "https://github.com/maxlinux2000/mcp-meteo",
+   "size": "≈ 1 MB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
     ]
    }
   }
