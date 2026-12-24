@@ -17,7 +17,7 @@ sudo apt install curl git python3 libfuse2t64
 Desde el tarball:
 
 ```bash
-tar -xzf kasaii-2.7.0.tar.gz && cd kasaii
+tar -xzf kasaii-2.7.1.tar.gz && cd kasaii
 ```
 
 O con `git clone` de tu repositorio de KASAII y `cd` a su carpeta.
@@ -33,7 +33,7 @@ El script:
 1. descarga Python 3.12 portable (python-build-standalone) y appimagetool, y los guarda en `~/.cache/kasaii-build`;
 2. monta el AppDir con Python, `kasaii/`, `webui/`, icono, `.desktop` y `AppRun`;
 3. comprueba que el programa arranca;
-4. deja el resultado en `dist/KASAII-2.7.0-x86_64.AppImage` (unos 30 MB).
+4. deja el resultado en `dist/KASAII-2.7.1-x86_64.AppImage` (unos 30 MB).
 
 Las siguientes veces no vuelve a descargar nada. Para otra serie de Python: `PY_SERIES=3.13 tools/build-appimage.sh`.
 
@@ -73,7 +73,7 @@ Para borrar al usuario de prueba al acabar: `sudo deluser --remove-home prueba`.
 ## 5. Cómo funciona por dentro
 
 ```
-KASAII-2.7.0-x86_64.AppImage
+KASAII-2.7.1-x86_64.AppImage
 ├── AppRun               instala o actualiza ~/IA/app/runtime y lanza ~/IA/app/kasaii-launcher
 ├── kasaii.desktop, kasaii.png
 └── usr/

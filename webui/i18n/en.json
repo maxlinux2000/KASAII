@@ -320,7 +320,6 @@
  "Temperatura por defecto": "Default temperature",
  "Tienda": "Store",
  "Tienda de KASAII": "KASAII Store",
- "Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera información actual o que no conozcas con certeza, y cita las URLs. Hoy es {d}.": "You have internet access through the web_search tool. Use it when the question needs current information or something you don't know for sure, and cite the URLs. Today is {d}.",
  "Todo": "All",
  "tras configurarlo": "after setup",
  "Tu IA en casa. Ligera, rápida y tuya.": "Your AI at home. Light, fast and yours.",
@@ -442,5 +441,15 @@
  "🧠 Modelos": "🧠 Models",
  "🧠 Modelos y motor": "🧠 Models and engine",
  "🧩 Catálogo de servidores MCP": "🧩 MCP server catalog",
- "🧪 experimental": "🧪 experimental"
+ "🧪 experimental": "🧪 experimental",
+ "Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera información actual o que no conozcas con certeza, y cita las URLs.": "You have internet access through the web_search tool. Use it when the question needs current information or something you don't know for sure, and cite the URLs.",
+ "lunes": "Monday",
+ "martes": "Tuesday",
+ "miércoles": "Wednesday",
+ "jueves": "Thursday",
+ "viernes": "Friday",
+ "sábado": "Saturday",
+ "domingo": "Sunday",
+ "Hoy es {dia} {fecha} (fecha local del usuario, zona {tz}). Úsala para entender «hoy», «mañana», «esta noche» y para comparar con las fechas y horas que den las herramientas: un aviso o evento con fecha posterior todavía no ha empezado.": "Today is {dia} {fecha} (the user's local date, time zone {tz}). Use it to understand \"today\", \"tomorrow\", \"tonight\" and to compare with the dates and times that tools return: a warning or event with a later date has not started yet.",
+ "[Ahora: {dia} {fecha}, {hora} hora local ({tz})]": "[Now: {dia} {fecha}, {hora} local time ({tz})]"
 }

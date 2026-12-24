@@ -1,6 +1,10 @@
 # Pendiente para la próxima versión de KASAII
 
 ## Hecho en 2.7.0
+- **Fecha y hora para el modelo:** las instrucciones de sistema llevan siempre la fecha de hoy con el día de la semana
+  y la zona (cambia una vez al día, no estropea la caché del motor) y el último mensaje del usuario lleva la hora
+  (`[Ahora: jueves 2026-12-24, 17:54 hora local (UTC+01:00)]`), solo para el modelo, sin tocar el historial.
+  Antes la fecha solo iba con la búsqueda web activada.
 - **mcp-web-mirror v0.2.1 nuevo en «extra»** («Sitio espejo»: copia webs WordPress para leerlas sin conexión y las
   entrega a DOC). rag → v0.18.2 (abre la copia local con `page_url`). Revisado: prueba 51/51, red local bloqueada,
   token en `/mcp`, fallos con `isError`.

@@ -11,6 +11,7 @@ import html
 import itertools
 import base64
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -1072,6 +1073,48 @@ def args_notice(name, schema, problem, tries_left: int) -> str:
     return msg
 
 
+def _now():
+    return datetime.datetime.now().astimezone()
+
+
+def _weekday(d) -> str:
+    return (_t("lunes"), _t("martes"), _t("miércoles"), _t("jueves"), _t("viernes"), _t("sábado"),
+            _t("domingo"))[d.weekday()]
+
+
+def _utc_offset(d) -> str:
+    off = d.strftime("%z")                     # +0100
+    return f"UTC{off[:3]}:{off[3:]}" if len(off) == 5 else "UTC"
+
+
+def today_note() -> str:
+    """Fecha de hoy para las instrucciones de sistema. Solo cambia una vez al día, así el motor puede
+    reutilizar lo ya procesado de la conversación (la hora va aparte, al final: add_time_note)."""
+    d = _now()
+    return _t("Hoy es {dia} {fecha} (fecha local del usuario, zona {tz}). Úsala para entender «hoy», «mañana», "
+              "«esta noche» y para comparar con las fechas y horas que den las herramientas: un aviso o evento con "
+              "fecha posterior todavía no ha empezado.", dia=_weekday(d), fecha=d.strftime("%Y-%m-%d"),
+              tz=_utc_offset(d))
+
+
+def add_time_note(messages: list) -> None:
+    """Añade la hora local al último mensaje del usuario (solo para el modelo; el historial guardado no cambia).
+    Va al final para no invalidar la caché del motor en cada minuto."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("role") != "user":
+            continue
+        d = _now()
+        note = "\n\n" + _t("[Ahora: {dia} {fecha}, {hora} hora local ({tz})]", dia=_weekday(d),
+                              fecha=d.strftime("%Y-%m-%d"), hora=d.strftime("%H:%M"), tz=_utc_offset(d))
+        c = m.get("content")
+        if isinstance(c, str):
+            messages[i] = {**m, "content": c + note}
+        elif isinstance(c, list):
+            messages[i] = {**m, "content": c + [{"type": "text", "text": note.strip()}]}
+        return
+
+
 def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384,
                  url=None, model=None, extra=None, system_extra=None, ids=None):
     """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done).
@@ -1086,17 +1129,18 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
         tools, routing = build_openai_tools([by_id[i] for i in enabled_ids if i in by_id], bool(web.get("enabled")))
         messages = list(messages)
         maps_id = maps_config(False)["id"]
-        notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario.")]
+        notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario."),
+                                                             today_note()]
         if web.get("enabled"):
             notes.append(_t("Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera "
-                            "información actual o que no conozcas con certeza, y cita las URLs. Hoy es {d}.",
-                            d=time.strftime('%Y-%m-%d')))
+                            "información actual o que no conozcas con certeza, y cita las URLs."))
         if notes:
             note = "\n".join(notes)
             if messages and messages[0]["role"] == "system":
                 messages[0] = {"role": "system", "content": messages[0]["content"] + "\n\n" + note}
             else:
                 messages.insert(0, {"role": "system", "content": note})
+        add_time_note(messages)
         max_tokens = min(max_tokens, max(256, num_ctx // 2))
         notified = False
         comp = prompt = 0

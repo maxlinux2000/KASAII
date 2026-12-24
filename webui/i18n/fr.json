@@ -320,7 +320,6 @@
  "Temperatura por defecto": "Température par défaut",
  "Tienda": "Boutique",
  "Tienda de KASAII": "Boutique KASAII",
- "Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera información actual o que no conozcas con certeza, y cita las URLs. Hoy es {d}.": "Tu as accès à internet avec l'outil web_search. Utilise-le quand la question demande des informations récentes ou que tu ne connais pas avec certitude, et cite les URL. Nous sommes le {d}.",
  "Todo": "Tout",
  "tras configurarlo": "après configuration",
  "Tu IA en casa. Ligera, rápida y tuya.": "Votre IA à la maison. Légère, rapide et à vous.",
@@ -442,5 +441,15 @@
  "🧠 Modelos": "🧠 Modèles",
  "🧠 Modelos y motor": "🧠 Modèles et moteur",
  "🧩 Catálogo de servidores MCP": "🧩 Catalogue de serveurs MCP",
- "🧪 experimental": "🧪 expérimental"
+ "🧪 experimental": "🧪 expérimental",
+ "Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera información actual o que no conozcas con certeza, y cita las URLs.": "Tu as accès à internet avec l'outil web_search. Utilise-le quand la question demande des informations récentes ou que tu ne connais pas avec certitude, et cite les URL.",
+ "lunes": "lundi",
+ "martes": "mardi",
+ "miércoles": "mercredi",
+ "jueves": "jeudi",
+ "viernes": "vendredi",
+ "sábado": "samedi",
+ "domingo": "dimanche",
+ "Hoy es {dia} {fecha} (fecha local del usuario, zona {tz}). Úsala para entender «hoy», «mañana», «esta noche» y para comparar con las fechas y horas que den las herramientas: un aviso o evento con fecha posterior todavía no ha empezado.": "Nous sommes le {dia} {fecha} (date locale de l'utilisateur, fuseau {tz}). Utilise-la pour comprendre « aujourd'hui », « demain », « ce soir » et pour comparer avec les dates et heures données par les outils : une alerte ou un événement à une date ultérieure n'a pas encore commencé.",
+ "[Ahora: {dia} {fecha}, {hora} hora local ({tz})]": "[Maintenant : {dia} {fecha}, {hora} heure locale ({tz})]"
 }
