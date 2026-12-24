@@ -676,18 +676,84 @@ def _strip(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
 
 
-def _ddg(q: str, n: int) -> list[dict]:
-    page = _fetch("https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q}))
+DDG_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+_DDG_BLOCK = ("anomaly-modal", "challenge-form", "bots use duckduckgo", "unfortunately, bots")
+
+
+class SearchBlocked(Exception):
+    pass
+
+
+def _ddg_post(url: str, q: str, lang: str = "") -> str:
+    """DuckDuckGo responde mejor a un formulario POST con cabeceras de navegador que a un GET de script."""
+    data = urllib.parse.urlencode({"q": q, "b": "", "kl": ""}).encode()
+    al = {"es": "es-ES,es;q=0.9", "en": "en-US,en;q=0.9", "fr": "fr-FR,fr;q=0.9", "it": "it-IT,it;q=0.9"}
+    req = urllib.request.Request(url, data=data, method="POST", headers={
+        "User-Agent": DDG_UA, "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "text/html,application/xhtml+xml", "Accept-Language": al.get(lang, "en-US,en;q=0.9"),
+        "Referer": url, "Origin": url.split("/", 3)[0] + "//" + url.split("/", 3)[2]})
+    with _urlopen(req, timeout=15.0) as r:
+        page = r.read().decode("utf-8", "replace")
+    low = page.lower()
+    if any(k in low for k in _DDG_BLOCK):
+        raise SearchBlocked(url)
+    return page
+
+
+def _ddg_url(href: str) -> str:
+    href = html.unescape(href)
+    if href.startswith("//"):
+        href = "https:" + href
+    u = parse_qs(urlparse(href).query).get("uddg")
+    return u[0] if u else href
+
+
+def _ddg_lite(q: str, n: int, lang: str = "") -> list[dict]:
+    """Versión «lite» de DuckDuckGo (otra plantilla, menos bloqueos)."""
+    page = _ddg_post("https://lite.duckduckgo.com/lite/", q, lang)
+    out = []
+    for m in re.finditer(r"<a[^>]+class=['\"]result-link['\"][^>]*>(.*?)</a>(.*?)(?=<a[^>]+class=['\"]result-link|$)", page, re.S):
+        h = re.search(r"href=['\"]([^'\"]+)['\"]", m.group(0))
+        if not h:
+            continue
+        url = _ddg_url(h.group(1))
+        if "duckduckgo.com/y.js" in url:      # anuncios
+            continue
+        s = re.search(r"class=['\"]result-snippet['\"][^>]*>(.*?)</td>", m.group(2), re.S)
+        out.append({"title": _strip(m.group(1)), "url": url, "snippet": _strip(s.group(1)) if s else ""})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _ddg(q: str, n: int, lang: str = "") -> list[dict]:
+    """DuckDuckGo sin clave: versión HTML y, si no da nada o pide verificar que no eres un robot, la versión lite."""
+    blocked = False
+    try:
+        res = _ddg_html(q, n, lang)
+    except SearchBlocked:
+        res, blocked = [], True
+    if res:
+        return res
+    try:
+        res = _ddg_lite(q, n, lang)
+    except SearchBlocked:
+        blocked = True
+        res = []
+    if not res and blocked:
+        raise SearchBlocked("DuckDuckGo ha bloqueado la búsqueda automática (pide comprobar que no eres un robot). "
+                            "Suele pasar unos minutos o unas horas. Mientras tanto puedes usar SearXNG.")
+    return res
+
+
+def _ddg_html(q: str, n: int, lang: str = "") -> list[dict]:
+    page = _ddg_post("https://html.duckduckgo.com/html/", q, lang)
     out = []
     for b in re.split(r'(?=<a[^>]*class="result__a")', page)[1:]:
         m = re.search(r'href="([^"]+)"[^>]*>(.*?)</a>', b, re.S)
         if not m:
             continue
-        href = html.unescape(m.group(1))
-        if href.startswith("//"):
-            href = "https:" + href
-        u = parse_qs(urlparse(href).query).get("uddg")
-        url = u[0] if u else href
+        url = _ddg_url(m.group(1))
         if "duckduckgo.com/y.js" in url:      # anuncios
             continue
         s = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', b, re.S)
@@ -723,7 +789,7 @@ def web_search(query: str, engine: str | None, n: Any) -> str:
     except (TypeError, ValueError):
         n = 3
     jh = {"Accept": "application/json"}
-    if engine.lower() in ("", "duckduckgo", "ddg"):
+    if engine.lower() in ("", "duckduckgo", "ddg") or "duckduckgo.com" in engine.lower():   # sin URL: basta «duckduckgo»
         res = _ddg(query, n)
     elif "{q}" in engine:
         url = engine.replace("{q}", urllib.parse.quote(query)).replace("{n}", str(n))
@@ -1617,7 +1683,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
         <input id="web-n" type="number" min="1" max="20" value="3" style="width:60px" title="Nº de respuestas a considerar" onchange="saveCfg();updateWebHint()"/>
         <datalist id="engines"><option value="duckduckgo"><option value="http://127.0.0.1:8080"><option value="http://127.0.0.1:8080/search?q={q}&format=json"></datalist>
       </div>
-      <div class="muted" style="margin-bottom:14px;font-size:11px" data-i18n-html>Motor: <code>duckduckgo</code>, URL de SearXNG o plantilla JSON con <code>{q}</code> · Nº de respuestas</div>
+      <div class="muted" style="margin-bottom:14px;font-size:11px" data-i18n-html>Motor: escribe solo <code>duckduckgo</code> (sin URL ni clave). Para SearXNG, su URL: <code>http://127.0.0.1:8080</code>. Para otra API JSON: <code>https://host/api?q={q}</code> · Nº de respuestas</div>
       <h4>Servidores MCP</h4>
       <div id="mcp-list"><p class="muted">Cargando…</p></div>
     </div>

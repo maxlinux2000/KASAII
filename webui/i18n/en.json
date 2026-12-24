@@ -206,7 +206,7 @@
  "Motor llama.cpp": "llama.cpp engine",
  "Motor no instalado": "Engine not installed",
  "Motor, servidores MCP y WebUI se han parado. Vuelve a abrirlo con su icono.": "Engine, MCP servers and WebUI have stopped. Open it again from its icon.",
- "Motor: <code>duckduckgo</code>, URL de SearXNG o plantilla JSON con <code>{q}</code> · Nº de respuestas": "Engine: <code>duckduckgo</code>, SearXNG URL or JSON template with <code>{q}</code> · No. of results",
+ "Motor: escribe solo <code>duckduckgo</code> (sin URL ni clave). Para SearXNG, su URL: <code>http://127.0.0.1:8080</code>. Para otra API JSON: <code>https://host/api?q={q}</code> · Nº de respuestas": "Engine: just type <code>duckduckgo</code> (no URL or key). For SearXNG, its URL: <code>http://127.0.0.1:8080</code>. For another JSON API: <code>https://host/api?q={q}</code> · No. of results",
  "Motor: {s}": "Engine: {s}",
  "Moverlo a la carpeta de KASAII (si lo desmarcas, se copia y el original se queda donde está)": "Move it to the KASAII folder (if you untick this, it is copied and the original stays where it is)",
  "Multimedia": "Media",

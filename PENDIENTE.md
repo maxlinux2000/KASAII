@@ -1,6 +1,11 @@
 # Pendiente para la próxima versión de KASAII
 
 ## Hecho en 2.7.0
+- **mcp-web-mirror v0.2.1 nuevo en «extra»** («Sitio espejo»: copia webs WordPress para leerlas sin conexión y las
+  entrega a DOC). rag → v0.18.2 (abre la copia local con `page_url`). Revisado: prueba 51/51, red local bloqueada,
+  token en `/mcp`, fallos con `isError`.
+- Búsqueda web con DuckDuckGo: formulario POST con cabeceras de navegador, segunda opción con la versión «lite» y aviso
+  claro cuando DuckDuckGo bloquea (antes respondía «Sin resultados»). Ejemplos en la ayuda del campo y en los README.
 - Catálogo 24-12: rag v0.17.1 (nombre «DOC · Mis documentos para la IA»), maps v1.4.1 (capas de otros servidores),
   youtube-transcript v1.3.2 («YouTube: transcripción y vídeos», biblioteca para ver sin conexión, uso personal) y
   **mcp-meteo v0.2.1 nuevo en «extra»**: avisos de AEMET; su capa sale en Mapas (probado de punta a punta: aviso dentro,
@@ -177,6 +182,8 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
+- **mcp-rag v0.18.2:** en `mdview.py`, el enlace automático `<https://…>` no escapa las comillas (`html.escape(…, quote=False)`).
+  La CSP del visor impide ejecutar nada, pero conviene escaparlo.
 - [ ] Exportar la conversación entera a un fichero `.txt` o al portapapeles: preguntas, respuestas, razonamientos y
       herramientas con sus datos (parámetros y resultado de cada llamada, y si falló). Botón en el chat; el `.txt` con
       el título del chat y la fecha en el nombre.
@@ -216,6 +223,27 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   - Volver a mirarlo si: sus tipos de cuantización entran en el llama.cpp oficial (como pasó con `Q2_0`), o publican
     binarios compilados para CPU. Para lo segundo haría falta en KASAII un **motor por modelo** (campo `engine` en el
     catálogo: repositorio, versión y binarios propios en `IA/engine/<nombre>`), sin compilar en el equipo del usuario.
+
+## Posible servidor 3D: Sculta (evaluado el 24-12, sin empezar)
+
+https://github.com/wrong-nebula/sculta (GPL-3, Rust). Motor 3D sin ventanas para IA: lenguaje propio «Sculta-Pipe»,
+exporta STL/3MF/GLB/STEP/SVG/PNG (unos 20 formatos), convierte entre ellos y extruye SVG a 3D. Trae su propio MCP
+(stdio, 4 herramientas: eval, inspect, tx, export). Estudiado leyendo el código; no se compiló (lo bloqueó el modo automático).
+
+- **A favor:** binarios para Linux x64/arm64, macOS y Windows con sha256; ≈ 7 MB, 6–14 MB de RAM, sin GPU; 27
+  dependencias y ninguna de red; `--root` limita la carpeta (con test de `..`); límites de tamaño en todo.
+- **Falta para KASAII:** envoltorio HTTP con token y `mcp.json` (lanza `sculta-mcp --root <carpeta>`); panel con visor 3D
+  (three.js + GLB), lista de piezas y «Descargar STL/3MF» (las imágenes que devuelve no las ve el modelo); la
+  descripción de `eval` lleva toda la especificación (≈ 1.300 tokens de contexto en cada conversación).
+- **Riesgo principal: el modelo.** Lenguaje de diciembre de 2026, ningún modelo lo conoce. Sus pruebas son con modelos
+  grandes en la nube; los «flash» aciertan 3/6. Con un ternario local se esperan pocos aciertos (sin medir).
+- **Enfoque propuesto:** 1) herramientas de plantillas: el modelo elige pieza y números (caja con tapa, placa con
+  agujeros, soporte de móvil, gancho, engranaje, llavero desde SVG…) y el servidor escribe el código Sculta; 2)
+  conversión de ficheros (STL↔3MF, OBJ→STL, SVG→3D), útil por sí sola; 3) `eval` libre opcional, desactivado por defecto.
+- **Antes de programar:** prueba con Maple, la especificación y 5 encargos sencillos («caja de 60×40×30 mm con tapa»…).
+  4/5 bien → basta el `eval` libre; si no → plantillas. Necesita compilar o bajar el binario de Sculta.
+- **Otros riesgos:** proyecto de 3 semanas (v0.4.1 → v0.5.0, unas diez versiones): fijar versión y sha256. Público:
+  quien tenga impresora 3D → nivel «extra».
 
 ## Decisiones
 - mcp-sandbox (contenedor Linux con internet para la IA) **no entra en la tienda**: al usuario de casa u oficina

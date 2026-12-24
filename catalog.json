@@ -106,7 +106,7 @@
     "it": "Cerca nei tuoi PDF, TXT e MD con ricerca ibrida e OCR, in locale."
    },
    "repo": "https://github.com/maxlinux2000/mcp-rag",
-   "ref": "v0.17.1",
+   "ref": "v0.18.2",
    "folder": "rag",
    "homepage": "https://github.com/maxlinux2000/mcp-rag",
    "size": "≈ 2 GB",
@@ -326,6 +326,48 @@
    "folder": "meteo",
    "homepage": "https://github.com/maxlinux2000/mcp-meteo",
    "size": "≈ 1 MB",
+   "install": {
+    "posix": [
+     "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "web-mirror",
+   "tier": "extra",
+   "name": {
+    "es": "Sitio espejo",
+    "en": "Web mirror",
+    "fr": "Site miroir",
+    "it": "Sito specchio"
+   },
+   "icon": "🪞",
+   "description": {
+    "es": "Guarda la copia de una web para consultarla sin conexión.",
+    "en": "Saves a copy of a website to read offline.",
+    "fr": "Enregistre la copie d'un site web pour le consulter hors ligne.",
+    "it": "Salva la copia di un sito web per consultarla offline."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-web-mirror",
+   "ref": "v0.2.1",
+   "folder": "web-mirror",
+   "homepage": "https://github.com/maxlinux2000/mcp-web-mirror",
+   "size": "≈ 55 MB",
    "install": {
     "posix": [
      "bash",

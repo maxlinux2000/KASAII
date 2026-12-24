@@ -342,8 +342,15 @@ appel et `?lang=` dans leurs interfaces). Fonctionnement et ajout d'une langue :
 
 - La valeur de contexte de la barre latérale coupe les messages les plus anciens pour que prompt + réponse tiennent,
   et elle est envoyée comme `num_ctx`. La taille réelle est fixée par le moteur (`runtime.context_size`).
-- Recherche web : `duckduckgo` (ou vide) utilise DuckDuckGo HTML sans clé. `http://127.0.0.1:8080` utilise SearXNG
-  (avec `json` dans `search.formats`). `https://host/api?q={q}&n={n}` fonctionne avec toute API qui renvoie du JSON.
+- Recherche web : dans le champ « Moteur », écrivez l'une de ces trois choses :
+  - `duckduckgo` (ou rien) : DuckDuckGo, **sans URL ni clé**. Inutile d'écrire `https://duckduckgo.com`.
+  - L'URL d'un SearXNG, par exemple `http://127.0.0.1:8080` (avec `json` dans `search.formats` de son `settings.yml`).
+  - Un modèle avec `{q}` (et éventuellement `{n}`) pour toute API qui renvoie du JSON, par exemple
+    `https://host/api?q={q}&n={n}`.
+
+  DuckDuckGo bloque parfois un moment les recherches automatiques et demande de prouver que vous n'êtes pas un robot.
+  KASAII essaie alors sa version « lite » et, si elle est bloquée aussi, l'outil le dit au lieu de répondre « Aucun
+  résultat ». Si cela arrive souvent, SearXNG sur votre ordinateur est l'option la plus stable.
   Le modèle décide quand chercher (nécessite le *tool calling*).
 
 API interne : `/api/meta` · `/api/mcp` · `/api/apps` · `/api/maps` · `POST /api/chat` (NDJSON, avec les événements
