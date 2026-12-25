@@ -147,7 +147,7 @@ def _print_status(paths: Paths, cfg: dict) -> None:
     if bg:
         print("⚠️  " + _("{n} servicio(s) en segundo plano apuntan a {base}:", n=len(bg), base=paths.base) + " "
               + ", ".join(s.name for s in bg) + "  →  kasaii services disable")
-    print((_("Configuración") + ":").ljust(width) + str(paths.config))
+    print((_("Configuración") + ": ").ljust(width) + str(paths.config))
     if st["legacy_service"]:
         print(_("⚠️  Existe el servicio antiguo /etc/systemd/system/maple-server.service (versión bash)."))
 

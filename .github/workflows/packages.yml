@@ -1,17 +1,13 @@
-# Paquetes listos para usar, con su propio Python (el usuario no necesita instalar nada):
-#   · Linux:   KASAII-<versión>-x86_64.AppImage (tools/build-appimage.sh)
-#   · macOS:   KASAII-macOS-arm64.dmg (Apple Silicon) y KASAII-macOS-x64.dmg (Intel)
-#   · Windows: KASAII-Setup-x64.exe (sin permisos de administrador; se instala en la carpeta del usuario)
-# DE MOMENTO SOLO A MANO (Actions → packages → Run workflow): el AppImage lo publica release.yml con cada etiqueta;
-# macOS y Windows se activarán cuando estén probados (entonces: volver a poner «push: tags» aquí y quitar el AppImage
-# de uno de los dos flujos, para no subirlo dos veces).
+# Paquete de macOS listo para usar, con su propio Python (el usuario no necesita instalar nada):
+#   KASAII-macOS-arm64.dmg (Apple Silicon) y KASAII-macOS-x64.dmg (Intel).
+# Linux (AppImage) y Windows (KASAII-Setup-x64.exe) los publica release.yml con cada etiqueta.
+# DE MOMENTO SOLO A MANO (Actions → packages → Run workflow): se activará con «push: tags» cuando esté probado.
 #
-# SIN FIRMA (de momento): Windows muestra «Windows protegió su PC» → «Más información» → «Ejecutar de todas formas»;
-# macOS pide la primera vez clic derecho → «Abrir». Para quitar esos avisos hace falta un certificado de firma de
-# código (Windows) y el Apple Developer Program (99 USD/año, firma + notarización): ver PENDIENTE.md.
+# SIN FIRMA (de momento): macOS pide la primera vez clic derecho → «Abrir». Para quitar ese aviso hace falta el
+# Apple Developer Program (99 USD/año, firma + notarización): ver PENDIENTE.md.
 #
-# El Python incluido es python-build-standalone (Linux/macOS) y el «embeddable» oficial de python.org (Windows).
-# KASAII empaquetado lleva KASAII_PACKAGED=1: el botón «Actualizar» abre la página de la release.
+# El Python incluido es python-build-standalone. KASAII empaquetado lleva KASAII_PACKAGED=1: el botón «Actualizar»
+# abre la página de la release.
 name: packages
 on:
   workflow_dispatch:
@@ -19,18 +15,7 @@ permissions:
   contents: write
 env:
   PY_VERSION: "3.12"            # serie de Python incluida
-  PY_WIN: "3.12.10"             # versión exacta del embeddable de Windows (python.org)
 jobs:
-  linux:
-    runs-on: ubuntu-22.04       # glibc 2.35: el AppImage funciona en distribuciones de 2022 en adelante
-    steps:
-      - uses: actions/checkout@v4
-      - name: AppImage (el mismo script que se usa en local)
-        env: {GH_TOKEN: "${{ github.token }}", PY_SERIES: "${{ env.PY_VERSION }}"}
-        run: bash tools/build-appimage.sh dist
-      - uses: actions/upload-artifact@v4
-        with: {name: linux, path: dist/*.AppImage}
-
   macos:
     strategy:
       matrix:
@@ -87,77 +72,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: "macos-${{ matrix.arch }}", path: "KASAII-macOS-${{ matrix.arch }}.dmg"}
 
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Python embebido (python.org)
-        shell: pwsh
-        run: |
-          Invoke-WebRequest "https://www.python.org/ftp/python/$env:PY_WIN/python-$env:PY_WIN-embed-amd64.zip" -OutFile py.zip
-          Expand-Archive py.zip -DestinationPath dist\python
-          # el embeddable solo mira las rutas de su ._pth: se añade la carpeta del programa
-          $pth = Get-ChildItem dist\python\python*._pth | Select-Object -First 1
-          Add-Content $pth.FullName "..\kasaii"
-          Add-Content $pth.FullName "import site"
-      - name: Programa
-        shell: bash
-        run: |
-          mkdir -p dist/kasaii && git archive HEAD kasaii webui | tar -x -C dist/kasaii
-          cp brand/favicon.ico dist/kasaii.ico
-          printf '@echo off\r\nset KASAII_PACKAGED=1\r\n"%%~dp0python\\python.exe" -m kasaii %%*\r\n' > dist/kasaii.cmd
-          KASAII_PACKAGED=1 dist/python/python.exe -m kasaii --help >/dev/null    # el paquete arranca
-      - name: Instalador (Inno Setup)
-        shell: pwsh
-        run: |
-          $v = (Select-String -Path kasaii\__init__.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          @"
-          [Setup]
-          AppName=KASAII
-          AppVersion=$v
-          AppPublisher=KASAII
-          DefaultDirName={localappdata}\Programs\KASAII
-          DefaultGroupName=KASAII
-          PrivilegesRequired=lowest
-          OutputDir=.
-          OutputBaseFilename=KASAII-Setup-x64
-          SetupIconFile=dist\kasaii.ico
-          UninstallDisplayIcon={app}\kasaii.ico
-          Compression=lzma2
-          SolidCompression=yes
-          ArchitecturesAllowed=x64compatible
-          WizardStyle=modern
-          [Languages]
-          Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
-          Name: "en"; MessagesFile: "compiler:Default.isl"
-          Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
-          Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
-          [Files]
-          Source: "dist\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
-          [Icons]
-          Name: "{group}\KASAII"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m kasaii open"; WorkingDir: "{app}"; IconFilename: "{app}\kasaii.ico"
-          Name: "{userdesktop}\KASAII"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m kasaii open"; WorkingDir: "{app}"; IconFilename: "{app}\kasaii.ico"
-          [Registry]
-          Root: HKCU; Subkey: "Environment"; ValueType: string; ValueName: "KASAII_PACKAGED"; ValueData: "1"; Flags: uninsdeletevalue
-          [Run]
-          Filename: "{app}\python\pythonw.exe"; Parameters: "-m kasaii open"; WorkingDir: "{app}"; Description: "KASAII"; Flags: postinstall nowait skipifsilent
-          [Code]
-          // Antes de copiar ficheros: cierra lo que siga en marcha de KASAII (WebUI y servidores MCP con el Python de
-          // {app}, y los llama-server de %USERPROFILE%\IA). Si no, Windows no deja sustituir ficheros en uso.
-          function PrepareToInstall(var NeedsRestart: Boolean): String;
-          var R: Integer; Ps: String;
-          begin
-            Ps := 'Get-CimInstance Win32_Process | Where-Object { (`$_.ExecutablePath -like ''' + ExpandConstant('{app}') + '\*'') -or (`$_.CommandLine -like ''*\IA\webui\app.py*'') -or ((`$_.Name -like ''llama-server*'') -and (`$_.CommandLine -like ''*\IA\*'')) } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue }';
-            Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Ps + '"', '', SW_HIDE, ewWaitUntilTerminated, R);
-            Result := '';
-          end;
-          "@ | Set-Content kasaii.iss -Encoding UTF8
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" kasaii.iss
-      - uses: actions/upload-artifact@v4
-        with: {name: windows, path: KASAII-Setup-x64.exe}
-
   release:
-    needs: [linux, macos, windows]
+    needs: [macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

@@ -147,6 +147,8 @@ def stop_stale(paths: Paths, rep: Reporter) -> int:
 def launch_command(paths: Paths, *args: str, windowless: bool = False) -> list[str]:
     """Orden para ejecutar este programa desde fuera (servicio, acceso directo...)."""
     launcher = packaged_launcher()
+    if launcher and launcher.lower().endswith((".pyw", ".py")):     # instalador de Windows
+        return [_python(windowless), launcher, *args]
     if launcher:
         return [launcher, *args]
     appimage = running_from_appimage()

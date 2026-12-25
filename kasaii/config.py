@@ -282,6 +282,10 @@ def packaged() -> bool:
 
 
 def packaged_launcher() -> Optional[str]:
-    """Lanzador estable que instala el AppImage en IA_DIR/app/kasaii (lo usan los iconos)."""
+    """Lanzador estable de KASAII empaquetado (lo usan los iconos y los reinicios):
+    · AppImage: IA_DIR/app/kasaii-launcher (ejecutable);
+    · instalador de Windows: <carpeta del programa>/KASAII.pyw (se ejecuta con el pythonw incluido)."""
     p = os.environ.get("KASAII_LAUNCHER")
-    return p if p and os.path.isfile(p) and os.access(p, os.X_OK) else None
+    if not p or not os.path.isfile(p):
+        return None
+    return p if p.lower().endswith((".pyw", ".py")) or os.access(p, os.X_OK) else None

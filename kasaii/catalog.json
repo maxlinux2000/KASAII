@@ -403,13 +403,15 @@
     "es": "Nemotron 3.5 Lightning 30B-A3B",
     "en": "Nemotron 3.5 Lightning 30B-A3B",
     "fr": "Nemotron 3.5 Lightning 30B-A3B",
-    "it": "Nemotron 3.5 Lightning 30B-A3B"
+    "it": "Nemotron 3.5 Lightning 30B-A3B",
+    "de": "Nemotron 3.5 Lightning 30B-A3B"
    },
    "summary": {
     "es": "Ternario MoE de NVIDIA (3B activos por palabra). Revisor de los debates: otra familia que Maple.",
     "en": "NVIDIA ternary MoE (3B active per token). Debate reviewer: a different family from Maple.",
     "fr": "MoE ternaire de NVIDIA (3B actifs par mot). Relecteur des débats : une autre famille que Maple.",
-    "it": "MoE ternario di NVIDIA (3B attivi per parola). Revisore dei dibattiti: un'altra famiglia rispetto a Maple."
+    "it": "MoE ternario di NVIDIA (3B attivi per parola). Revisore dei dibattiti: un'altra famiglia rispetto a Maple.",
+    "de": "Ternäres MoE von NVIDIA (3 Mrd. aktiv pro Token). Prüfer in der Debatte: eine andere Familie als Maple."
    },
    "alias": "nemotron-3.5-lightning",
    "url": "https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF/resolve/main/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf",

@@ -1,6 +1,6 @@
-"""Localización de KASAII: español (idioma del código), inglés, francés e italiano.
+"""Localización de KASAII: español (idioma del código), inglés, francés, italiano y alemán.
 
-- El idioma se elige en «kasaii.language» de kasaii_config.json: "auto" (por defecto) o es | en | fr | it.
+- El idioma se elige en «kasaii.language» de kasaii_config.json: "auto" (por defecto) o es | en | fr | it | de.
 - "auto" = idioma del sistema; si no es uno de los cuatro (alemán, sueco…), inglés.
 - Los textos se escriben en español en el código y se traducen con _(): el texto español es la clave
   de los diccionarios kasaii/i18n/<idioma>.json. Si falta una traducción, sale en español.
@@ -19,11 +19,11 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-SUPPORTED = ("es", "en", "fr", "it")
+SUPPORTED = ("es", "en", "fr", "it", "de")
 SOURCE = "es"        # idioma en el que está escrito el código
 FALLBACK = "en"      # para cualquier idioma del sistema que no esté en SUPPORTED
-NAMES = {"es": "Español", "en": "English", "fr": "Français", "it": "Italiano"}
-FLAGS = {"es": "🇪🇸", "en": "🇬🇧", "fr": "🇫🇷", "it": "🇮🇹"}
+NAMES = {"es": "Español", "en": "English", "fr": "Français", "it": "Italiano", "de": "Deutsch"}
+FLAGS = {"es": "🇪🇸", "en": "🇬🇧", "fr": "🇫🇷", "it": "🇮🇹", "de": "🇩🇪"}
 
 _DIR = Path(__file__).resolve().parent / "i18n"
 _dicts: dict[str, dict] = {}
@@ -40,7 +40,7 @@ def normalize(code: Optional[str]) -> Optional[str]:
     if c in ("c", "posix", "c.utf-8", "c.utf8"):
         return None
     words = {"spanish": "es", "español": "es", "english": "en", "french": "fr", "français": "fr",
-             "italian": "it", "italiano": "it", "german": "de", "swedish": "sv"}
+             "italian": "it", "italiano": "it", "german": "de", "deutsch": "de", "swedish": "sv"}
     for w, v in words.items():           # Windows a veces da «Spanish_Spain.1252»
         if c.startswith(w):
             return v

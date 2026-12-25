@@ -1,4 +1,4 @@
-[🇪🇸 Español](README.md) · [🇬🇧 English](README.en.md) · [🇫🇷 Français](README.fr.md) · **🇮🇹 Italiano**
+[🇪🇸 Español](README.md) · [🇬🇧 English](README.en.md) · [🇫🇷 Français](README.fr.md) · **🇮🇹 Italiano** · [🇩🇪 Deutsch](README.de.md)
 
 # KASAII: la tua IA in casa (Linux · macOS · Windows)
 
@@ -33,7 +33,7 @@ sui tre sistemi.
 |---|---|---|
 | **Linux** | `./kasaii.sh` | `./kasaii.sh install` |
 | **macOS** | doppio clic su **`KASAII.command`** (la prima volta: clic destro → Apri) | `./kasaii.sh install` |
-| **Windows** | doppio clic su **`kasaii.cmd`** | `kasaii.cmd install` |
+| **Windows** | **`KASAII-Setup-x64.exe`** dalla release (in prova; vedi [docs/windows.md](docs/windows.md), in spagnolo) o doppio clic su **`kasaii.cmd`** | `kasaii.cmd install` |
 
 Il lanciatore installa la WebUI in `~/IA/webui`, crea l'**icona di KASAII** sul desktop e nel menu, e apre
 `http://127.0.0.1:9999`. La prima volta si apre l'**assistente dei primi passi**:
@@ -185,7 +185,7 @@ applicano al riavvio del server.
 `KASAII_DEVICE`, `KASAII_NGL`, `KASAII_REASONING_FORMAT`, `KASAII_HOST`, `KASAII_ALIAS`, oltre a `IA_DIR`,
 `KASAII_ENGINE_DIR`, `HF_TOKEN`, `LLAMA_REF`, `LLAMA_TAG`, `ENGINE`, `JOBS`, `KASAII_REPO` e `KASAII_CATALOG_URL`.
 
-> ⚠️ **Cambiamento rispetto ai vecchi script bash:** le variabili ora hanno il prefisso `MAPLE_`. `TEMP`, `HOST`
+> ⚠️ **Cambiamento rispetto ai vecchi script bash:** le variabili ora hanno il prefisso `KASAII_` (i vecchi nomi con `MAPLE_` sono ancora accettati). `TEMP`, `HOST`
 > o `MODEL` esistono già con un altro significato (su Windows `TEMP` è la cartella temporanea). Su Linux e macOS i
 > vecchi nomi (`PORT`, `THREADS`, `VARIANT`…) sono ancora accettati, tranne `HOST`, `MODEL`, `ALIAS` e `NP`.
 
@@ -329,9 +329,9 @@ tag `vX.Y.Z`; il workflow `release.yml` crea la release con `kasaii-vX.Y.Z.zip`.
 
 ### Lingua
 
-L'interfaccia è disponibile in **spagnolo, inglese, francese e italiano**. Di default segue la lingua del sistema;
-qualsiasi altra lingua (tedesco, svedese…) dà l'inglese. Si cambia in **⚙️ Configuración → Idioma** (Impostazioni →
-Lingua) o con `"kasaii": {"language": "auto|es|en|fr|it"}` in `kasaii_config.json`, e vale anche per il terminale.
+L'interfaccia è disponibile in **spagnolo, inglese, francese, italiano e tedesco**. Di default segue la lingua del sistema;
+qualsiasi altra lingua (svedese, portoghese…) dà l'inglese. Si cambia in **⚙️ Configuración → Idioma** (Impostazioni →
+Lingua) o con `"kasaii": {"language": "auto|es|en|fr|it|de"}` in `kasaii_config.json`, e vale anche per il terminale.
 KASAII passa la lingua ai server MCP (`KASAII_LANG` quando li installa e li avvia, `Accept-Language` a ogni chiamata
 e `?lang=` nelle loro interfacce). Come funziona e come aggiungere una lingua: [`docs/localizacion.md`](docs/localizacion.md) (in spagnolo).
 
@@ -389,7 +389,7 @@ kasaii/                          (ciò che distribuisci = repository GitHub)
 ├── webui/                       la WebUI (copiata in ~/IA/webui)
 │   ├── app.py
 │   ├── style.css
-│   └── i18n/en.json fr.json it.json   traduzioni della WebUI
+│   └── i18n/en.json fr.json it.json de.json   traduzioni della WebUI
 ├── tools/i18n_check.py          controlla le traduzioni
 └── kasaii/                    il programma (Python, solo libreria standard)
     ├── cli.py                   riga di comando
@@ -409,7 +409,7 @@ kasaii/                          (ciò che distribuisci = repository GitHub)
     ├── assets/                  icone (usate dai collegamenti)
     ├── installer.py             installare tutto / disinstallare
     ├── i18n.py                  lingua e traduzione (_())
-    ├── i18n/en.json fr.json it.json   traduzioni del programma
+    ├── i18n/en.json fr.json it.json de.json   traduzioni del programma
     └── default_config.json
 
 ~/IA/                            (dati; fuori da qui solo le icone del desktop e del menu)

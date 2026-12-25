@@ -1,8 +1,9 @@
 # Al publicar una etiqueta vX.Y.Z se crea la release con:
 #   · kasaii-vX.Y.Z.zip               (lo que descarga el botón «Actualizar» de KASAII instalado desde el código)
 #   · KASAII-X.Y.Z-x86_64.AppImage    (tools/build-appimage.sh, el mismo script que en local) y su .sha256
-# Lanzado a mano (Actions → release → Run workflow) solo construye el AppImage y lo deja como artefacto, sin release:
-# sirve para probarlo antes de etiquetar.
+#   · KASAII-Setup-x64.exe            (tools/windows/build.ps1: instalador de Windows, sin firmar) y su .sha256
+# Lanzado a mano (Actions → release → Run workflow) solo construye el AppImage y el instalador y los deja como
+# artefactos, sin release: sirve para probarlos antes de etiquetar.
 name: release
 on:
   push:
@@ -11,7 +12,7 @@ on:
 permissions:
   contents: write
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +23,7 @@ jobs:
           test "v$v" = "$GITHUB_REF_NAME" || { echo "kasaii/__init__.py dice $v pero la etiqueta es $GITHUB_REF_NAME"; exit 1; }
       - name: Comprobaciones
         run: |
-          python3 -m py_compile kasaii/*.py webui/app.py
+          python3 -m py_compile kasaii/*.py webui/app.py tools/windows/KASAII.pyw
           python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','kasaii/catalog.json','kasaii/default_config.json')]"
           python3 tools/i18n_check.py      # falla si falta alguna traducción
       - name: Paquete
@@ -31,19 +32,35 @@ jobs:
           mkdir -p dist/kasaii
           git archive HEAD | tar -x -C dist/kasaii
           rm -rf dist/kasaii/.github
-          cd dist && zip -qr "kasaii-$GITHUB_REF_NAME.zip" kasaii
+          cd dist && zip -qr "kasaii-$GITHUB_REF_NAME.zip" kasaii && rm -rf kasaii
       - name: AppImage
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           bash tools/build-appimage.sh dist
           cd dist && for f in *.AppImage; do sha256sum "$f" > "$f.sha256"; done
       - uses: actions/upload-artifact@v4
-        with: {name: appimage, path: "dist/*.AppImage*"}
+        with: {name: linux, path: "dist/*"}
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalador de Windows
+        shell: pwsh
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: ./tools/windows/build.ps1 -Out dist
+      - uses: actions/upload-artifact@v4
+        with: {name: windows, path: "dist/KASAII-Setup-x64.exe*"}
+
+  publish:
+    needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: out, merge-multiple: true}
+      - run: ls -la out
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
-          files: |
-            dist/kasaii-${{ github.ref_name }}.zip
-            dist/*.AppImage
-            dist/*.AppImage.sha256
+          files: out/*
           generate_release_notes: true

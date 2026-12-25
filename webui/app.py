@@ -128,9 +128,9 @@ def admin_api():
 
 
 # --------------------------------------------------------------------------- idioma
-# Español (el del código), inglés, francés e italiano. Ajuste «kasaii.language» de kasaii_config.json:
-# "auto" = idioma del sistema, y si no es uno de los cuatro (alemán, sueco…), inglés.
-UI_LANGS = ("es", "en", "fr", "it")
+# Español (el del código), inglés, francés, italiano y alemán. Ajuste «kasaii.language» de kasaii_config.json:
+# "auto" = idioma del sistema, y si no es uno de los cinco (sueco, portugués…), inglés.
+UI_LANGS = ("es", "en", "fr", "it", "de")
 I18N_DIR = APP_DIR / "i18n"
 _i18n_cache: dict = {}
 
@@ -219,7 +219,8 @@ def lang_info() -> dict:
     s = ui_lang_setting()
     return {"setting": s, "effective": ui_lang(), "system": system_lang(),
             "choices": [{"code": "es", "name": "Español", "flag": "🇪🇸"}, {"code": "en", "name": "English", "flag": "🇬🇧"},
-                        {"code": "fr", "name": "Français", "flag": "🇫🇷"}, {"code": "it", "name": "Italiano", "flag": "🇮🇹"}]}
+                        {"code": "fr", "name": "Français", "flag": "🇫🇷"}, {"code": "it", "name": "Italiano", "flag": "🇮🇹"},
+                        {"code": "de", "name": "Deutsch", "flag": "🇩🇪"}]}
 
 
 def _loc(value) -> str:
@@ -688,7 +689,7 @@ class SearchBlocked(Exception):
 def _ddg_post(url: str, q: str, lang: str = "") -> str:
     """DuckDuckGo responde mejor a un formulario POST con cabeceras de navegador que a un GET de script."""
     data = urllib.parse.urlencode({"q": q, "b": "", "kl": ""}).encode()
-    al = {"es": "es-ES,es;q=0.9", "en": "en-US,en;q=0.9", "fr": "fr-FR,fr;q=0.9", "it": "it-IT,it;q=0.9"}
+    al = {"es": "es-ES,es;q=0.9", "en": "en-US,en;q=0.9", "fr": "fr-FR,fr;q=0.9", "it": "it-IT,it;q=0.9", "de": "de-DE,de;q=0.9"}
     req = urllib.request.Request(url, data=data, method="POST", headers={
         "User-Agent": DDG_UA, "Content-Type": "application/x-www-form-urlencoded",
         "Accept": "text/html,application/xhtml+xml", "Accept-Language": al.get(lang, "en-US,en;q=0.9"),
@@ -1799,7 +1800,7 @@ function renderMcp(){
 function toggleMcp(id,on){state.enabled[id]=on;document.getElementById('mcp-count').textContent=Object.values(state.enabled).filter(Boolean).length+'/'+state.mcp.length+' MCP'}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
-/* ── Idioma: «Automático» = el del sistema (inglés si no es español, inglés, francés o italiano) ── */
+/* ── Idioma: «Automático» = el del sistema (inglés si no es español, inglés, francés, italiano o alemán) ── */
 function renderLang(L){
   const sel=$('lang-sel'),name=c=>(L.choices.find(x=>x.code===c)||{}).name||c;
   const sysName=L.system?(L.choices.some(x=>x.code===L.system)?name(L.system):L.system.toUpperCase()):'?';
@@ -2490,8 +2491,9 @@ const WZ_FLAGS={
   es:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="3" height="2" fill="#AA151B"/><rect y=".5" width="3" height="1" fill="#F1BF00"/></svg>',
   en:'<svg viewBox="0 0 60 30" preserveAspectRatio="xMidYMid slice"><clipPath id="wz-uk-t"><path d="M30,15h30v15zv15h-30zh-30v-15zv-15h30z"/></clipPath><rect width="60" height="30" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" clip-path="url(#wz-uk-t)" stroke="#C8102E" stroke-width="4"/><path d="M30,0v30M0,15h60" stroke="#fff" stroke-width="10"/><path d="M30,0v30M0,15h60" stroke="#C8102E" stroke-width="6"/></svg>',
   fr:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#002395"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#ED2939"/></svg>',
-  it:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#009246"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#CE2B37"/></svg>'};
-const WZ_LANGS=[['es','Español'],['en','English'],['fr','Français'],['it','Italiano']];
+  it:'<svg viewBox="0 0 3 2" preserveAspectRatio="none"><rect width="1" height="2" fill="#009246"/><rect x="1" width="1" height="2" fill="#fff"/><rect x="2" width="1" height="2" fill="#CE2B37"/></svg>',
+  de:'<svg viewBox="0 0 5 3" preserveAspectRatio="none"><rect width="5" height="3" fill="#000"/><rect y="1" width="5" height="2" fill="#DD0000"/><rect y="2" width="5" height="1" fill="#FFCE00"/></svg>'};
+const WZ_LANGS=[['es','Español'],['en','English'],['fr','Français'],['it','Italiano'],['de','Deutsch']];
 const wiz={open:false,step:0,lang:null,model:null,checked:null,busy:null,err:null,lines:[],imp:{open:false,path:'',move:true,picking:false,avail:true}};
 /* últimas líneas del registro de la tarea (desplegable) cuando algo falla; el registro completo está en logs/tareas.log */
 function logTail(lines){if(!lines||!lines.length)return '';

@@ -1,6 +1,15 @@
 # Pendiente para la próxima versión de KASAII
 
 ## Hecho en 2.7.0
+- **Instalador de Windows en GitHub:** `release.yml` genera `KASAII-Setup-x64.exe` (+ `.sha256`) con cada etiqueta,
+  junto a la AppImage (`tools/windows/build.ps1`, `kasaii.iss`, `KASAII.pyw`). Python de python-build-standalone en vez del
+  «embeddable» (que no trae venv: los servidores MCP no podían crear su `.venv`); lanzador `KASAII.pyw` en lugar de la
+  variable de entorno en el registro; iconos en los mismos sitios que los de KASAII (sin duplicados); apaga KASAII al
+  actualizar y al desinstalar. `packages.yml` queda solo para macOS.
+- **Alemán (de):** WebUI (452 textos) y programa (408), bandera en el asistente, selector de idioma, detección del
+  sistema, recetas del debate (veredicto `GENEHMIGT` / `ÄNDERUNGEN`), instalador de Windows (Inno), Nemotron en el
+  catálogo, `README.de.md` y barra de idiomas en los cinco README. Arreglado de paso: los README decían que las variables
+  llevan el prefijo `MAPLE_` (es `KASAII_`; `MAPLE_` se sigue aceptando).
 - **Fecha y hora para el modelo:** las instrucciones de sistema llevan siempre la fecha de hoy con el día de la semana
   y la zona (cambia una vez al día, no estropea la caché del motor) y el último mensaje del usuario lleva la hora
   (`[Ahora: jueves 2026-12-24, 17:54 hora local (UTC+01:00)]`), solo para el modelo, sin tocar el historial.
@@ -186,11 +195,23 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
+- **Probar el instalador de Windows** (`KASAII-Setup-x64.exe`, generado por `release.yml`) en un Windows real con la
+  lista de `docs/windows.md`. Después: firma del `.exe` (SmartScreen) y, quizá, versión portable (ZIP) para usuarios avanzados.
+- **Alemán en los servidores MCP:** el contrato pide cuatro idiomas (es, en, fr, it). Con KASAII en alemán, un servidor
+  sin `de` responde en inglés. Decidir si el alemán pasa a ser obligatorio en el contrato o solo recomendado.
+- **Revisar el alemán con alguien nativo**, sobre todo los textos largos del asistente y de la tienda.
 - **mcp-rag v0.18.2:** en `mdview.py`, el enlace automático `<https://…>` no escapa las comillas (`html.escape(…, quote=False)`).
   La CSP del visor impide ejecutar nada, pero conviene escaparlo.
-- [ ] Exportar la conversación entera a un fichero `.txt` o al portapapeles: preguntas, respuestas, razonamientos y
-      herramientas con sus datos (parámetros y resultado de cada llamada, y si falló). Botón en el chat; el `.txt` con
-      el título del chat y la fecha en el nombre.
+- [ ] **Menú ☰ en cada conversación** de la lista del historial, en lugar del botón «Borrar» que ocupa sitio:
+      - **Copiar**: la conversación entera al portapapeles.
+      - **Exportar**: descarga un `.txt` con el título del chat y la fecha en el nombre
+        (p. ej. `KASAII 2026-12-24 hay avisos meteorologicos.txt`).
+      - **Borrar**: con confirmación, como ahora.
+
+      Contenido de Copiar y Exportar, en orden y por turnos: pregunta del usuario, razonamiento del modelo,
+      cada llamada a herramienta (servidor, herramienta, parámetros, resultado completo y si falló ❌ o los
+      parámetros eran incorrectos) y la respuesta final. Cabecera con fecha, modelo y herramientas activas.
+      En el debate, quién habla en cada turno. El mismo menú (o un botón ☰) en la cabecera del chat abierto.
 - [ ] Probar en equipos reales: velocidad de Nemotron en CPU, si llama bien a las herramientas MCP, y el debate
       completo con los modelos de verdad (aquí solo se probó con un motor simulado).
 - [ ] macOS Intel: la b13368 ya no trae `llama-…-bin-macos-x64`; KASAII cae en la última bNNNN que lo tenga.

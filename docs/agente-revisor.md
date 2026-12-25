@@ -24,7 +24,7 @@ falta algo, explica qué (tamaño, RAM necesaria frente a la del equipo, versió
 
 - Al autor se le reenvía siempre la tarea original; al revisor solo le llegan la tarea, la **última respuesta** del
   autor y sus críticas anteriores resumidas (nunca el razonamiento interno ni las llamadas a herramientas).
-- El revisor termina con `APROBADO` o `CAMBIOS: …` (también vale en inglés, francés o italiano).
+- El revisor termina con `APROBADO` o `CAMBIOS: …` (también vale en inglés, francés, italiano o alemán: `GENEHMIGT` / `ÄNDERUNGEN: …`).
 - En el historial que se manda al modelo después del debate solo queda la última respuesta del autor.
 
 ## Recetas

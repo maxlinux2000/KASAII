@@ -23,7 +23,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LANGS = ("en", "fr", "it")
+LANGS = ("en", "fr", "it", "de")
 ATTRS = ("title", "placeholder", "aria-label", "alt")
 
 

@@ -1,17 +1,17 @@
 # Localización de KASAII
 
-KASAII funciona en **español, inglés, francés e italiano**. Este documento explica cómo se elige el idioma,
+KASAII funciona en **español, inglés, francés, italiano y alemán**. Este documento explica cómo se elige el idioma,
 cómo se traduce el programa y qué tiene que hacer un servidor MCP para hablar el mismo idioma que KASAII.
 
 ## Qué idioma se usa
 
 | Ajuste (`kasaii_config.json` → `kasaii.language`) | Resultado |
 |---|---|
-| `"auto"` (por defecto) | El idioma del sistema, si es español, inglés, francés o italiano. **Cualquier otro (alemán, sueco, japonés…) → inglés.** |
-| `"es"`, `"en"`, `"fr"`, `"it"` | Ese idioma, sea cual sea el del sistema. |
+| `"auto"` (por defecto) | El idioma del sistema, si es español, inglés, francés, italiano o alemán. **Cualquier otro (sueco, portugués, japonés…) → inglés.** |
+| `"es"`, `"en"`, `"fr"`, `"it"`, `"de"` | Ese idioma, sea cual sea el del sistema. |
 
 El ajuste se cambia en la WebUI, en **⚙️ Configuración → Idioma**. La opción «Automático» indica qué ha
-detectado, por ejemplo «Automático (sistema: DE → English)». Al cambiarlo, la página se recarga en el nuevo idioma
+detectado, por ejemplo «Automático (sistema: SV → English)». Al cambiarlo, la página se recarga en el nuevo idioma
 y los servidores MCP que arrancó KASAII se reinician para recibirlo.
 
 Cómo se detecta el idioma del sistema:
@@ -19,7 +19,7 @@ Cómo se detecta el idioma del sistema:
 - **Windows**: el idioma de la interfaz del usuario (`GetUserDefaultUILanguage`).
 - **macOS**: el primer idioma de Preferencias del Sistema (`AppleLanguages`).
 
-Para pruebas, la variable `KASAII_LANGUAGE=en|fr|it|es` se impone al ajuste.
+Para pruebas, la variable `KASAII_LANGUAGE=en|fr|it|de|es` se impone al ajuste.
 
 ## Cómo está hecha la traducción
 
