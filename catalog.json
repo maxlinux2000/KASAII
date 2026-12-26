@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-24",
+ "updated": "2026-12-26",
  "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
  "servers": [
   {
@@ -438,6 +438,156 @@
      "low",
      "medium"
     ],
+    "extra_args": [
+     "-fa",
+     "on",
+     "--cache-type-k",
+     "q8_0",
+     "--cache-type-v",
+     "q8_0"
+    ]
+   }
+  },
+  {
+   "id": "bonsai-8b",
+   "icon": "🌳",
+   "family": "bonsai",
+   "light": true,
+   "roles": [
+    "author"
+   ],
+   "name": {
+    "es": "Ternary Bonsai 8B",
+    "en": "Ternary Bonsai 8B",
+    "fr": "Ternary Bonsai 8B",
+    "it": "Ternary Bonsai 8B",
+    "de": "Ternary Bonsai 8B"
+   },
+   "summary": {
+    "es": "Intermedio (basado en Qwen3 8B). Para equipos con unos 5 GB de RAM: mejor con las herramientas que el 4B, pero más lento que Maple en un procesador sin gráfica.",
+    "en": "Mid-size (based on Qwen3 8B). For computers with about 5 GB of RAM: better with tools than the 4B, but slower than Maple on a CPU without a graphics card.",
+    "fr": "Intermédiaire (basé sur Qwen3 8B). Pour les ordinateurs avec environ 5 Go de RAM : meilleur avec les outils que le 4B, mais plus lent que Maple sur un processeur sans carte graphique.",
+    "it": "Intermedio (basato su Qwen3 8B). Per computer con circa 5 GB di RAM: migliore con gli strumenti del 4B, ma più lento di Maple su un processore senza scheda grafica.",
+    "de": "Mittelgroß (basiert auf Qwen3 8B). Für Computer mit etwa 5 GB RAM: besser mit Werkzeugen als das 4B, aber auf einem Prozessor ohne Grafikkarte langsamer als Maple."
+   },
+   "alias": "bonsai-8b",
+   "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-8B-gguf/resolve/main/Ternary-Bonsai-8B-Q2_0_g64.gguf",
+   "file": "Ternary-Bonsai-8B-Q2_0_g64.gguf",
+   "size_bytes": 2310125920,
+   "size": "2.3 GB",
+   "sha256": "e17b298d84ee78797916ae5c2ecc8211469cc65cccfe3080cd9a9bb503fbc55e",
+   "ram_gb": 5,
+   "min_engine": 11556,
+   "arch": "qwen3",
+   "quant": "Q2_0 (g64)",
+   "tools": "limited",
+   "license": "Apache-2.0",
+   "attribution": "Prism ML · Qwen3",
+   "homepage": "https://huggingface.co/prism-ml/Ternary-Bonsai-8B-gguf",
+   "settings": {
+    "context_size": 16384,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "extra_args": [
+     "-fa",
+     "on",
+     "--cache-type-k",
+     "q8_0",
+     "--cache-type-v",
+     "q8_0"
+    ]
+   }
+  },
+  {
+   "id": "bonsai-4b",
+   "icon": "🌱",
+   "family": "bonsai",
+   "light": true,
+   "roles": [
+    "author"
+   ],
+   "name": {
+    "es": "Ternary Bonsai 4B",
+    "en": "Ternary Bonsai 4B",
+    "fr": "Ternary Bonsai 4B",
+    "it": "Ternary Bonsai 4B",
+    "de": "Ternary Bonsai 4B"
+   },
+   "summary": {
+    "es": "Ligero (basado en Qwen3 4B). Para equipos con poca memoria: funciona con unos 3 GB de RAM. Menos capaz que Maple y flojo con las herramientas.",
+    "en": "Lightweight (based on Qwen3 4B). For computers with little memory: runs with about 3 GB of RAM. Less capable than Maple and weak with tools.",
+    "fr": "Léger (basé sur Qwen3 4B). Pour les ordinateurs avec peu de mémoire : fonctionne avec environ 3 Go de RAM. Moins capable que Maple et faible avec les outils.",
+    "it": "Leggero (basato su Qwen3 4B). Per computer con poca memoria: funziona con circa 3 GB di RAM. Meno capace di Maple e debole con gli strumenti.",
+    "de": "Leicht (basiert auf Qwen3 4B). Für Computer mit wenig Speicher: läuft mit etwa 3 GB RAM. Weniger fähig als Maple und schwach mit Werkzeugen."
+   },
+   "alias": "bonsai-4b",
+   "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-4B-gguf/resolve/main/Ternary-Bonsai-4B-Q2_0_g64.gguf",
+   "file": "Ternary-Bonsai-4B-Q2_0_g64.gguf",
+   "size_bytes": 1137806656,
+   "size": "1.1 GB",
+   "sha256": "9d968b04a3c9a794897bcc744c8072fb6a061c0e42efd03c989401ddf8baef0c",
+   "ram_gb": 3,
+   "min_engine": 11556,
+   "arch": "qwen3",
+   "quant": "Q2_0 (g64)",
+   "tools": "limited",
+   "license": "Apache-2.0",
+   "attribution": "Prism ML · Qwen3",
+   "homepage": "https://huggingface.co/prism-ml/Ternary-Bonsai-4B-gguf",
+   "settings": {
+    "context_size": 8192,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "extra_args": [
+     "-fa",
+     "on",
+     "--cache-type-k",
+     "q8_0",
+     "--cache-type-v",
+     "q8_0"
+    ]
+   }
+  },
+  {
+   "id": "bonsai-1.7b",
+   "icon": "🌱",
+   "family": "bonsai",
+   "light": true,
+   "roles": [
+    "author"
+   ],
+   "name": {
+    "es": "Ternary Bonsai 1.7B",
+    "en": "Ternary Bonsai 1.7B",
+    "fr": "Ternary Bonsai 1.7B",
+    "it": "Ternary Bonsai 1.7B",
+    "de": "Ternary Bonsai 1.7B"
+   },
+   "summary": {
+    "es": "Muy ligero (basado en Qwen3 1.7B). Para equipos viejos: funciona con unos 2 GB de RAM. Respuestas sencillas; casi no sabe usar las herramientas.",
+    "en": "Very lightweight (based on Qwen3 1.7B). For old computers: runs with about 2 GB of RAM. Simple answers; it can hardly use tools.",
+    "fr": "Très léger (basé sur Qwen3 1.7B). Pour les vieux ordinateurs : fonctionne avec environ 2 Go de RAM. Réponses simples ; sait à peine utiliser les outils.",
+    "it": "Molto leggero (basato su Qwen3 1.7B). Per computer vecchi: funziona con circa 2 GB di RAM. Risposte semplici; sa usare a malapena gli strumenti.",
+    "de": "Sehr leicht (basiert auf Qwen3 1.7B). Für alte Computer: läuft mit etwa 2 GB RAM. Einfache Antworten; kann Werkzeuge kaum benutzen."
+   },
+   "alias": "bonsai-1.7b",
+   "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-1.7B-gguf/resolve/main/Ternary-Bonsai-1.7B-Q2_0_g64.gguf",
+   "file": "Ternary-Bonsai-1.7B-Q2_0_g64.gguf",
+   "size_bytes": 490163968,
+   "size": "490 MB",
+   "sha256": "6d0ecb3d9055969b5cde332b6fdb60e67ed3599e9f73e56b977731e1467e5c91",
+   "ram_gb": 2,
+   "min_engine": 11556,
+   "arch": "qwen3",
+   "quant": "Q2_0 (g64)",
+   "tools": "limited",
+   "license": "Apache-2.0",
+   "attribution": "Prism ML · Qwen3",
+   "homepage": "https://huggingface.co/prism-ml/Ternary-Bonsai-1.7B-gguf",
+   "settings": {
+    "context_size": 8192,
+    "temperature": 0.6,
+    "top_p": 0.95,
     "extra_args": [
      "-fa",
      "on",

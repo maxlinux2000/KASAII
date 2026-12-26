@@ -79,6 +79,10 @@ def is_valid(ref: ModelRef) -> bool:
 
 # ----------------------------------------------------------------------------- catálogo
 
+# RAM aproximada para usar Maple (fichero de ~5,3 GB + contexto): por debajo, el asistente propone un modelo ligero
+MAPLE_RAM_GB = 6
+
+
 def maple_ref(cfg: dict, paths: Paths, variant: Optional[str] = None) -> ModelRef:
     m = cfg["models"][MAPLE_ID]
     variant = variant or m.get("variant", "tq2")
@@ -89,7 +93,8 @@ def maple_ref(cfg: dict, paths: Paths, variant: Optional[str] = None) -> ModelRe
         id=f"{MAPLE_ID}:{variant}", kind="maple", label=f"{m.get('label', 'Maple')} · {variant}",
         alias=m.get("alias", "maple-preview"), path=paths.models / m.get("dir", "maple") / v["file"],
         url=f"{m['download_base_url'].rstrip('/')}/{v['file']}", min_bytes=int(v.get("min_bytes", 0)),
-        notes=v.get("notes", ""), size_hint=v.get("approx_size", ""))
+        notes=v.get("notes", ""), size_hint=v.get("approx_size", ""),
+        meta={"ram_gb": v.get("ram_gb") or (MAPLE_RAM_GB + 1 if variant.endswith("_f16") else MAPLE_RAM_GB)})
 
 
 def custom_ref(cfg: dict, paths: Paths, model_id: str) -> ModelRef:

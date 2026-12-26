@@ -153,6 +153,8 @@ def _model_row(ref: models.ModelRef, active_id: str, paths: Paths, cfg: Optional
            "size_hint": ref.size_hint or (human_size(size) if size else ""), "present": ref.present,
            "partial": human_size(part.stat().st_size) if part.exists() else None,
            "external": ref.url is None, "url": ref.url, "path": str(ref.path), "active": ref.id == active_id}
+    if ref.kind == "maple" and cfg is not None:
+        row["requirements"] = models.requirements(ref, paths, cfg)
     if ref.kind == "catalog" and cfg is not None:
         m = ref.meta
         ms = models.model_settings(cfg, ref)
@@ -239,6 +241,10 @@ def _wizard_prepare(rep, mid: str) -> None:
 _TERNARY_QUANT = re.compile(r"\b(TQ1_0|TQ2_0|Q2_0)\b")
 
 
+def _is_light(paths: Paths, cfg: dict, mid: str) -> bool:
+    return any(e.get("id") == mid and e.get("light") for e in models.catalog_entries(paths, cfg))
+
+
 def _wizard(paths: Paths, cfg: dict, ref, engine_ready: bool, active_id: str) -> dict:
     w = store.wizard(paths, cfg, engine_ready and ref.present)
     if "servers" not in w:
@@ -257,6 +263,21 @@ def _wizard(paths: Paths, cfg: dict, ref, engine_ready: bool, active_id: str) ->
         row = _model_row(r, active_id, paths, cfg)
         row["recommended"] = r.id == default
         rows.append(row)
+    # equipo con poca memoria: se recomienda el modelo ligero más capaz que quepa (Bonsai 4B, 1.7B…)
+    by_id = {r["id"]: r for r in rows}
+    if (by_id.get(default, {}).get("requirements") or {}).get("ram_ok") is False:
+        light = [r for r in rows if r["kind"] == "catalog" and (r.get("requirements") or {}).get("ram_ok") is not False
+                 and _is_light(paths, cfg, r["id"])]
+        if not light:   # no cabe ninguno: se deja elegir el más pequeño (irá lento, pero es lo único posible)
+            light = [r for r in rows if r["kind"] == "catalog" and _is_light(paths, cfg, r["id"])]
+            light = sorted(light, key=lambda r: float((r.get("requirements") or {}).get("ram_gb") or 0))[:1]
+            for r in light:
+                r["allow_low"] = True
+        if light:
+            best = max(light, key=lambda r: float((r.get("requirements") or {}).get("ram_gb") or 0))
+            for r in rows:
+                r["recommended"] = r is best
+            default = best["id"]
     rows.sort(key=lambda x: (not x["recommended"], x["kind"] != "maple", x["label"]))
     w.update(models=rows, engine_installed=engine_ready, default=default,
              engine_method=engine.default_method())

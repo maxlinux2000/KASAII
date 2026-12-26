@@ -1,6 +1,15 @@
 # Pendiente para la próxima versión de KASAII
 
 ## Hecho en 2.7.0
+- **Modelos ligeros:** Ternary Bonsai 8B (2,3 GB, ~5 GB de RAM, contexto 16K), 4B (1,1 GB, ~3 GB) y 1.7B (490 MB, ~2 GB) de PrismML en el catálogo
+  (ficheros `Q2_0_g64`, los del llama.cpp oficial; contexto 8K con caché q8_0). El asistente sabe cuánta RAM pide
+  Maple (6 GB): en un equipo con menos propone el modelo ligero más capaz que quepa, y si no cabe ninguno deja
+  elegir el más pequeño.
+- **Menú ☰ en las conversaciones** (lista del historial y cabecera del chat): copiar la conversación, exportarla a
+  `.txt` (`KASAII 2026-12-24 titulo.txt`: pregunta, razonamiento, cada herramienta con parámetros, resultado y si
+  falló, respuesta, ronda y participante del debate) y borrar.
+- Contrato MCP: documentado `setup` en `kasaii.json` (`needed` true/false: tienda, ventana de instalación y asistente).
+- `release.yml` probado en GitHub: AppImage e instalador de Windows compilan.
 - **Instalador de Windows en GitHub:** `release.yml` genera `KASAII-Setup-x64.exe` (+ `.sha256`) con cada etiqueta,
   junto a la AppImage (`tools/windows/build.ps1`, `kasaii.iss`, `KASAII.pyw`). Python de python-build-standalone en vez del
   «embeddable» (que no trae venv: los servidores MCP no podían crear su `.venv`); lanzador `KASAII.pyw` en lugar de la
@@ -202,16 +211,6 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
 - **Revisar el alemán con alguien nativo**, sobre todo los textos largos del asistente y de la tienda.
 - **mcp-rag v0.18.2:** en `mdview.py`, el enlace automático `<https://…>` no escapa las comillas (`html.escape(…, quote=False)`).
   La CSP del visor impide ejecutar nada, pero conviene escaparlo.
-- [ ] **Menú ☰ en cada conversación** de la lista del historial, en lugar del botón «Borrar» que ocupa sitio:
-      - **Copiar**: la conversación entera al portapapeles.
-      - **Exportar**: descarga un `.txt` con el título del chat y la fecha en el nombre
-        (p. ej. `KASAII 2026-12-24 hay avisos meteorologicos.txt`).
-      - **Borrar**: con confirmación, como ahora.
-
-      Contenido de Copiar y Exportar, en orden y por turnos: pregunta del usuario, razonamiento del modelo,
-      cada llamada a herramienta (servidor, herramienta, parámetros, resultado completo y si falló ❌ o los
-      parámetros eran incorrectos) y la respuesta final. Cabecera con fecha, modelo y herramientas activas.
-      En el debate, quién habla en cada turno. El mismo menú (o un botón ☰) en la cabecera del chat abierto.
 - [ ] Probar en equipos reales: velocidad de Nemotron en CPU, si llama bien a las herramientas MCP, y el debate
       completo con los modelos de verdad (aquí solo se probó con un motor simulado).
 - [ ] macOS Intel: la b13368 ya no trae `llama-…-bin-macos-x64`; KASAII cae en la última bNNNN que lo tenga.
@@ -221,11 +220,9 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
 - [ ] mcp-rag: añadir `size` y `sha256` a su bloque `downloads`. Si se descarga solo al arrancar (sin KASAII), KASAII no ve ese progreso.
 - [x] mcp-rag (v0.15.0): declarar bge-m3 en `downloads` (con su tamaño y sha256 reales) y que su instalador no lo descargue
       cuando lo lanza KASAII (`KASAII=1`); entonces puede quitarse `setup_url` si solo servía para eso.
-- [ ] Contrato MCP: documentar `"setup": true` en `kasaii.json` (lo usa el asistente y la ventana de instalación).
 - [ ] AppImage: ya probado en Debian 13; falta probarlo en otra distro (Ubuntu 22.04/24.04, Fedora) y la
   actualización con un AppImage más nuevo.
 - [ ] Probar el asistente de primeros pasos con descargas reales (Maple y motor) en una instalación limpia.
-- [ ] Primera ejecución de `release.yml` con el AppImage (probar antes a mano: Actions → release → Run workflow).
 - [ ] macOS y Windows (`packages.yml`, ahora solo a mano): probarlos y volver a lanzarlos con las etiquetas.
 - [ ] Probar en macOS y Windows reales la instalación desde el catálogo de todos los servidores (Wikipedia, Calculadora,
       RAG, Mapas, Office, Transcripción de YouTube, Noticias RSS): hasta ahora solo se han probado en Linux.
@@ -236,6 +233,7 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
       (comprobar con la arquitectura híbrida de Nemotron).
 - [ ] mcp-rag: añadir a `tesseract` y `ocrmypdf` en su `kasaii.json` un `check` y los nombres de paquete
       (`"apt": ["tesseract-ocr"]`, `"apt": ["ocrmypdf"]`) y enlaces de descarga, para que KASAII pueda instalarlos.
+- [ ] Probar Ternary Bonsai 1.7B, 4B y 8B en equipos modestos de verdad (velocidad, si responde bien en español, herramientas).
 - [ ] Más modelos en el catálogo si hacen falta (p. ej. Bonsai 2.5 27B Q2_0 como revisor para equipos con GPU o
       Apple Silicon; Qwen3-Coder 30B-A3B para una receta de revisión de código).
 - [ ] Modelos a vigilar (revisados el 22-12-2026; ahora no funcionan con el llama.cpp oficial):

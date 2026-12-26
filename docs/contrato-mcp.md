@@ -327,6 +327,22 @@ Algunos servidores necesitan un paso que se hace una sola vez, con una interfaz 
 3. Al terminar, el servidor **quita** `setup_url` de `mcp.json` (escritura atómica). KASAII lo nota en unos segundos y vuelve a mostrar su `web_url`, o ninguna pestaña si no tiene.
 4. El servidor debe arrancar y responder aunque no esté configurado (con herramientas que expliquen que falta la configuración), para que KASAII pueda enseñar la interfaz.
 
+**Anunciarlo antes de instalar (`setup` en `kasaii.json`).** `setup_url` solo existe cuando el servidor ya está
+instalado y en marcha. Para que la tienda y el asistente lo sepan antes, la ficha lo declara:
+
+```json
+"setup": {"needed": true, "summary": {"es": "Elegir idioma y descargar (de 1 a 100 GB)", "en": "…", "fr": "…", "it": "…"}}
+```
+
+| Valor | Qué hace KASAII |
+|---|---|
+| `"needed": true` (o `"setup": true`) | La tienda enseña el resumen en la ficha y, al terminar la instalación, abre `setup_url` en la misma ventana. El servidor **no** sale en el paso de herramientas del asistente de primeros pasos (allí solo van los que funcionan sin configurar). |
+| `"needed": false`, o sin `setup` | No hay configuración inicial: al instalar se muestra «listo» y, si es `recommended` u `optional` en el catálogo, sale premarcado en el asistente. |
+
+Tiene que coincidir con lo que hace el servidor: si declara `"needed": true`, al arrancar por primera vez escribe
+`setup_url`; si declara `false`, no lo escribe nunca (lo que antes se hacía en la configuración inicial, como bajar un
+modelo, va en `downloads`). El catálogo puede forzarlo con `"needs_setup": true` en la entrada del servidor.
+
 ## Descargas grandes (downloads)
 
 Un modelo u otro fichero grande que el servidor necesita para funcionar del todo no lo descarga su instalador: se
@@ -521,7 +537,7 @@ KASAII lee el `kasaii.json` de esa versión (`ref`) antes de instalar, y guarda 
 | `category` | sí | `knowledge`, `productivity`, `utilities`, `media` o `development` |
 | `tools` |  | herramientas que añade al chat, con ejemplos de preguntas |
 | `requirements` | sí | sistemas, RAM, disco al instalar y tras configurar, programas externos (`bundled: true` si los trae él). KASAII comprueba lo que puede y avisa antes de instalar |
-| `setup` |  | si necesita configuración inicial (`setup_url`) y qué se hace en ella |
+| `setup` |  | `{"needed": true, "summary": {…}}` (o `false`): si necesita configuración inicial (`setup_url`) y qué se hace en ella (ver «Configuración inicial») |
 | `permissions` |  | qué hace con la red, con los ficheros o ejecutando código. **Obligatorio** si ejecuta código (sandbox) o envía datos fuera del equipo |
 | `data` |  | carpetas con datos del usuario: se conservan al actualizar y al desinstalar |
 | `install`, `uninstall` | `install` sí | como en el catálogo (marcadores `{target}`, `{python}`, `{ia_dir}`…) |

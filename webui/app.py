@@ -1362,6 +1362,14 @@ HTML = r"""<!DOCTYPE html>
 .k-hero{width:min(560px,92%);height:auto}
 .k-word{margin:6px 0 0;font-size:clamp(34px,6vw,56px);font-weight:900;letter-spacing:.12em;color:var(--text);line-height:1}
 .k-tag{margin:0;font-size:15px;color:var(--muted)}
+/* Menú ☰ de las conversaciones */
+.chat-menu-btn{font-size:15px;line-height:1;padding:4px 9px}
+.chat-menu{position:fixed;z-index:9999;min-width:230px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;
+  box-shadow:0 8px 24px rgba(0,0,0,.25);padding:4px;display:flex;flex-direction:column}
+.chat-menu button{all:unset;cursor:pointer;padding:8px 12px;border-radius:7px;font-size:13px;color:var(--text)}
+.chat-menu button:hover:not([disabled]){background:var(--bg3)}
+.chat-menu button[disabled]{opacity:.45;cursor:default}
+.chat-menu button.danger{color:var(--danger)}
 /* Panel superior «Modelos y motor». Se puede sobrescribir desde style.css */
 #top .panel-body{padding:14px 16px}
 .tb-pill{display:inline-flex;align-items:center;gap:6px;font-weight:500;font-size:12px;color:var(--muted);
@@ -1660,6 +1668,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
       <span class="pill" id="apps-pill" style="cursor:pointer" onclick="appsPillClick(event)" title="Biblioteca RAG y otras interfaces de los servidores MCP">📚 RAG</span>
       <button type="button" class="btn" id="map-btn" onclick="toggleMapPane()" title="Mostrar/ocultar el mapa">🗺️ Mapa</button>
       <span style="margin-left:auto;color:var(--muted)" id="stats-live">—</span>
+      <button type="button" class="btn" id="chat-menu-top" onclick="event.stopPropagation();chatMenu(this,null)" title="Copiar, exportar o borrar esta conversación">☰</button>
       <button type="button" class="btn" id="new-chat" onclick="newChat()" title="Empezar una conversación nueva">＋ Nuevo chat</button>
     </div>
     <div id="cbody"><div id="chatcol">
@@ -2183,8 +2192,64 @@ function fmtDate(s){return fmtDT(s*1000)}
 async function refreshHist(){
   const box=$('hist-list');
   try{state.chats=(await api('/api/chats')).chats||[]}catch(e){box.innerHTML='<span class="err">'+esc(e.message)+'</span>';return}
-  box.innerHTML=state.chats.length?state.chats.map(c=>`<div class="chat-row${c.id===state.chatId?' active':''}" data-id="${esc(c.id)}"><div class="chat-main" data-a="open" title="${esc(c.title)}"><div class="chat-title">${esc(c.title)}</div><div class="chat-date">${esc(fmtDate(c.updated))} · ${tn(c.n,'{n} mensaje','{n} mensajes')}</div></div><button type="button" class="btn danger sm" data-a="del">${tr('Borrar')}</button></div>`).join(''):'<span class="muted">'+tr('Aún no hay conversaciones guardadas.')+'</span>'}
-$('hist-list').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const id=b.closest('.chat-row').dataset.id;b.dataset.a==='del'?deleteChat(id):openChat(id)});
+  box.innerHTML=state.chats.length?state.chats.map(c=>`<div class="chat-row${c.id===state.chatId?' active':''}" data-id="${esc(c.id)}"><div class="chat-main" data-a="open" title="${esc(c.title)}"><div class="chat-title">${esc(c.title)}</div><div class="chat-date">${esc(fmtDate(c.updated))} · ${tn(c.n,'{n} mensaje','{n} mensajes')}</div></div><button type="button" class="btn sm chat-menu-btn" data-a="menu" title="${esc(tr('Copiar, exportar o borrar esta conversación'))}">☰</button></div>`).join(''):'<span class="muted">'+tr('Aún no hay conversaciones guardadas.')+'</span>'}
+$('hist-list').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const id=b.closest('.chat-row').dataset.id;
+  if(b.dataset.a==='menu'){e.stopPropagation();chatMenu(b,id)}else if(b.dataset.a==='del')deleteChat(id);else openChat(id)});
+/* ── Menú ☰ de una conversación: copiar, exportar (.txt) o borrar ── */
+function chatMenuClose(){const m=document.getElementById('chat-menu');if(m)m.remove()}
+document.addEventListener('click',e=>{if(!e.target.closest('#chat-menu'))chatMenuClose()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')chatMenuClose()});
+function chatMenu(btn,id){   // id null = la conversación abierta
+  const was=document.getElementById('chat-menu'),same=was&&was.dataset.for===String(id);chatMenuClose();if(same)return;
+  const cur=!id||id===state.chatId,empty=cur&&!state.messages.some(m=>m.role==='user');
+  const m=document.createElement('div');m.id='chat-menu';m.className='chat-menu';m.dataset.for=String(id);
+  m.innerHTML=`<button type="button" data-k="copy"${empty?' disabled':''}>📋 ${tr('Copiar la conversación')}</button>`+
+    `<button type="button" data-k="export"${empty?' disabled':''}>⬇ ${tr('Exportar a un fichero .txt')}</button>`+
+    `<button type="button" data-k="del" class="danger"${cur&&!state.chatId?' disabled':''}>🗑 ${tr('Borrar')}</button>`;
+  document.body.appendChild(m);
+  const r=btn.getBoundingClientRect(),w=m.offsetWidth,h=m.offsetHeight;
+  m.style.left=Math.max(6,Math.min(r.right-w,innerWidth-w-6))+'px';
+  m.style.top=(r.bottom+4+h>innerHeight?Math.max(6,r.top-h-4):r.bottom+4)+'px';
+  m.addEventListener('click',async e=>{const b=e.target.closest('button[data-k]');if(!b||b.disabled)return;e.stopPropagation();chatMenuClose();
+    const k=b.dataset.k;
+    if(k==='del'){deleteChat(id||state.chatId);return}
+    try{const c=await chatForExport(id);const txt=chatToText(c);
+      if(k==='copy'){const ok=await copyText(txt);$('status-text').textContent=ok?tr('✓ Copiado'):tr('No se pudo copiar')}
+      else downloadText(chatFileName(c),txt)}
+    catch(err){$('status-text').innerHTML='<span class="err">'+esc(err.message||err)+'</span>'}})}
+async function chatForExport(id){
+  if(!id||id===state.chatId)return {title:state.chatTitle,created:state.chatCreated,messages:chatPayload()};
+  const d=await api('/api/chats/'+id);return {title:d.title,created:d.created,messages:d.messages||[]}}
+function chatFileName(c){
+  const d=new Date((c.created||Date.now()/1000)*1000),pad=n=>String(n).padStart(2,'0');
+  const t=String(c.title||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9 _-]+/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
+  return `KASAII ${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}${t?' '+t:''}.txt`}
+function downloadText(name,txt){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'text/plain;charset=utf-8'}));
+  a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
+function chatToText(c){
+  const L=[],HR='─'.repeat(64),ind=(s,p)=>String(s??'').split('\n').map(l=>p+l).join('\n');
+  const on=(state.mcp||[]).filter(s=>state.enabled[s.id]).map(s=>s.display_name||s.id);
+  L.push('KASAII — '+(c.title||tr('Conversación')));
+  L.push(tr('Fecha: {d}',{d:fmtDT(c.created?c.created*1000:Date.now())})+' · '+tr('Exportada: {d}',{d:fmtDT(Date.now())}));
+  L.push(tr('Modelo: {m}',{m:$('model-pill').textContent||'—'}));
+  L.push(tr('Herramientas activas: {l}',{l:on.join(', ')||'—'}));
+  for(const m of c.messages||[]){
+    L.push('',HR);
+    if(m.role==='user'){L.push((m._context?'📎 '+tr('Contexto añadido'):'🧑 '+tr('Pregunta'))+':',m.content||'');continue}
+    if(m.role!=='assistant')continue;
+    if(m.agent){const a=m.ainfo||{};L.push(`${a.emoji||'🥊'} ${a.name||m.agent}${a.model?' ('+a.model+')':''}${m.round?' · '+tr('Ronda {n} de {t}',{n:m.round,t:m.rounds||m.round}):''}${m.superseded?' · '+tr('(sustituida)'):''}`)}
+    if((m.thinking||'').trim())L.push('💭 '+tr('Razonamiento')+':',ind(m.thinking.trim(),'  '),'');
+    for(const tt of m.tool_trace||[]){
+      L.push(`🔧 ${tr('Herramienta')}: ${tt.server?tt.server+' · ':''}${tt.tname||tt.tool}${tt.ok===false?' ❌ '+tr('falló'):''}${tt.args_error?' — '+tr('parámetros mal escritos: no se ejecutó'):''}`);
+      L.push('  '+tr('Parámetros')+': '+JSON.stringify(tt.arguments||{}));
+      L.push('  '+tr('Resultado')+':',ind(tt.result??'—','    '),'')}
+    if((m.content||'').trim())L.push('💬 '+tr('Respuesta')+':',m.content.trim());
+    if(m.verdict)L.push(tr('Veredicto: {v}',{v:m.verdict}));
+    if(m.error)L.push('⚠ '+tr('Error')+': '+m.error);
+    if(m.stopped)L.push(tr('⏹ detenido'));
+    const s=m.stats;if(s)L.push(`(${s.tokens_per_second??'—'} t/s · ${s.completion_tokens??'—'} tokens · ${s.elapsed_s??'—'} s)`)}
+  return L.join('\n')+'\n'}
 async function openChat(id){
   if(state.busy){$('status-text').textContent=tr('Espera a que termine la respuesta');return}
   try{const d=await api('/api/chats/'+id);
@@ -2540,11 +2605,11 @@ function wizModelRow(w){const ms=w.models||[];
   return ms.find(m=>m.id===wiz.model)}
 function wizCard1(w){
   const ms=w.models||[],sel=wizModelRow(w),run=wiz.busy==='model';
-  const opt=m=>{const r=m.requirements||{},low=r.ram_ok===false,on=m.id===wiz.model;
+  const opt=m=>{const r=m.requirements||{},low=r.ram_ok===false&&!m.allow_low,on=m.id===wiz.model;
     const tags=[m.recommended?'<span class="badge ok">'+tr('Recomendado')+'</span>':'',m.experimental?'<span class="badge setup">'+tr('🧪 experimental')+'</span>':'',m.present?'<span class="badge ok">'+tr('✔ descargado')+'</span>':''].join(' ');
     return `<label class="wz-opt${on?' on':''}${low?' off':''}"><input type="radio" name="wz-model" value="${esc(m.id)}" ${on?'checked':''} ${low||run?'disabled':''} onchange="wiz.model=this.value;wizRender()"/>
       <span class="ci">${esc(m.icon||'🍁')}</span><span style="flex:1"><strong>${esc(m.label)}</strong> <span class="tb-hint">📦 ${esc(m.size_hint||'')}</span> ${tags}<br><span class="tb-hint">${esc(m.notes||'')}</span>
-      ${r.ram_gb?'<br><span class="tb-hint">'+(low?'⚠ ':'')+tr('Necesita unos {g} GB de RAM; este equipo tiene {t} GB.',{g:r.ram_gb,t:r.ram_total_gb??'?'})+'</span>':''}</span></label>`};
+      ${r.ram_gb?'<br><span class="tb-hint">'+(r.ram_ok===false?'⚠ ':'')+tr('Necesita unos {g} GB de RAM; este equipo tiene {t} GB.',{g:r.ram_gb,t:r.ram_total_gb??'?'})+'</span>':''}</span></label>`};
   let extra='';
   if(run)extra=`<div class="wz-prog"><div class="l" id="wz-prog-l">${tr('Empezando…')}</div><progress id="wz-prog" max="1000"></progress><div class="t" id="wz-prog-t"></div></div>`;
   else if(wiz.err)extra=`<div class="wz-prog err">❌ ${esc(wiz.err)}<br><span class="tb-hint">${tr('Pulsa «Descargar» para reintentar: lo que ya se descargó no se pierde.')}</span>${logTail(wiz.lines)}</div>`;
