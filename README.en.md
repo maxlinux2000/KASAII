@@ -216,6 +216,8 @@ Chat features:
 - **Map** panel (WebUI of the `maps` MCP) · optional **internet access** with a configurable search engine.
 - Clicking the model name in the chat bar opens **🧠 Modelos y motor**.
 - **Context** ½ / ×2 (4K…256K) or any number · **light/dark theme** · editable `style.css`.
+- The **`get_datetime`** tool (built into KASAII, always available) gives the model the date and time when it needs
+  them (for "today", "tomorrow" or to compare dates from tools).
 
 **It follows the engine by itself:** the API URL and model name are read from `kasaii_config.json` on every
 request. If you change the engine port or the active model (Maple or another ternary model), the WebUI doesn't need

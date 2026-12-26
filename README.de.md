@@ -228,8 +228,8 @@ Funktionen des Chats:
 - Bereich **Karte** (WebUI des MCP `maps`) · optionaler **Internetzugang** mit einstellbarer Suchmaschine.
 - Ein Klick auf den Modellnamen in der Chatleiste öffnet **🧠 Modelle und Engine**.
 - **Kontext** ½ / ×2 (4K…256K) oder eine beliebige Zahl · **helles/dunkles Design** · bearbeitbare `style.css`.
-- Das Modell erhält bei jeder Frage das **heutige Datum und die Uhrzeit** (Ortszeit), damit es «heute» und «morgen»
-  richtig versteht und die Daten der Werkzeuge vergleichen kann.
+- Das Werkzeug **`get_datetime`** (in KASAII eingebaut, immer verfügbar) gibt dem Modell das heutige Datum und die
+  Uhrzeit, wenn es sie braucht (für „heute“, „morgen“ oder um Daten der Werkzeuge zu vergleichen).
 
 **Sie folgt der Engine von selbst:** URL der API und Modellname werden bei jeder Anfrage aus `kasaii_config.json` gelesen.
 Wenn du den Port der Engine oder das aktive Modell (Maple oder ein anderes ternäres Modell) änderst, muss die WebUI nicht neu

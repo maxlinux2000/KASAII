@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 dist/
 build/
+webui/chats/
+webui/mcp_off.json

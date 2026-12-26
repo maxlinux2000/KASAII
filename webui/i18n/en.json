@@ -443,15 +443,6 @@
  "🧩 Catálogo de servidores MCP": "🧩 MCP server catalog",
  "🧪 experimental": "🧪 experimental",
  "Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera información actual o que no conozcas con certeza, y cita las URLs.": "You have internet access through the web_search tool. Use it when the question needs current information or something you don't know for sure, and cite the URLs.",
- "lunes": "Monday",
- "martes": "Tuesday",
- "miércoles": "Wednesday",
- "jueves": "Thursday",
- "viernes": "Friday",
- "sábado": "Saturday",
- "domingo": "Sunday",
- "Hoy es {dia} {fecha} (fecha local del usuario, zona {tz}). Úsala para entender «hoy», «mañana», «esta noche» y para comparar con las fechas y horas que den las herramientas: un aviso o evento con fecha posterior todavía no ha empezado.": "Today is {dia} {fecha} (the user's local date, time zone {tz}). Use it to understand \"today\", \"tomorrow\", \"tonight\" and to compare with the dates and times that tools return: a warning or event with a later date has not started yet.",
- "[Ahora: {dia} {fecha}, {hora} hora local ({tz})]": "[Now: {dia} {fecha}, {hora} local time ({tz})]",
  "(sustituida)": "(replaced)",
  "Contexto añadido": "Added context",
  "Conversación": "Conversation",
@@ -469,5 +460,6 @@
  "Pregunta": "Question",
  "Respuesta": "Answer",
  "Veredicto: {v}": "Verdict: {v}",
- "falló": "failed"
+ "falló": "failed",
+ "Leyendo tu pregunta y las herramientas…": "Reading your question and the tools…"
 }

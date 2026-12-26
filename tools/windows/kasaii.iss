@@ -1,5 +1,5 @@
 ; Instalador de KASAII para Windows (Inno Setup 6). Lo compila tools/windows/build.ps1:
-;   ISCC.exe /DAppVersion=2.7.1 /DSrc=<carpeta preparada> /DOut=<carpeta de salida> kasaii.iss
+;   ISCC.exe /DAppVersion=2.7.3 /DSrc=<carpeta preparada> /DOut=<carpeta de salida> kasaii.iss
 ; Se instala solo para el usuario, sin permisos de administrador, en %LOCALAPPDATA%\Programs\KASAII.
 ; Sin firma (de momento): Windows muestra «Windows protegió su PC» → «Más información» → «Ejecutar de todas formas».
 

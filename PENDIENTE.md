@@ -1,6 +1,14 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.0
+## Hecho en 2.7.x (hasta 2.7.3)
+- **Chat en bocadillos:** respuestas a la izquierda con el logo de KASAII redondo, preguntas a la derecha con un icono
+  redondo con las iniciales de la cuenta del sistema (`$USER`, color fijo por nombre). Mientras el modelo no ha escrito
+  nada, el logo late y la burbuja dice «Leyendo tu pregunta y las herramientas… 42 s» (sin animación con «reducir
+  movimiento»; sin iconos en pantallas estrechas).
+- **Se recuerdan los servidores MCP desactivados** en ⚙️ (`IA/webui/mcp_off.json`, `POST /api/mcp/enabled` con la
+  cabecera propia); el contador «N/M MCP» cuenta los activos. Uno nuevo empieza activado.
+- **Modelo activo muy visible:** su fila en la tabla de modelos y su ficha en la Tienda, con fondo rojo de la marca y
+  texto blanco (tema oscuro) o amarillo con texto oscuro (tema claro).
 - **Modelos ligeros:** Ternary Bonsai 8B (2,3 GB, ~5 GB de RAM, contexto 16K), 4B (1,1 GB, ~3 GB) y 1.7B (490 MB, ~2 GB) de PrismML en el catálogo
   (ficheros `Q2_0_g64`, los del llama.cpp oficial; contexto 8K con caché q8_0). El asistente sabe cuánta RAM pide
   Maple (6 GB): en un equipo con menos propone el modelo ligero más capaz que quepa, y si no cabe ninguno deja
@@ -19,10 +27,11 @@
   sistema, recetas del debate (veredicto `GENEHMIGT` / `ÄNDERUNGEN`), instalador de Windows (Inno), Nemotron en el
   catálogo, `README.de.md` y barra de idiomas en los cinco README. Arreglado de paso: los README decían que las variables
   llevan el prefijo `MAPLE_` (es `KASAII_`; `MAPLE_` se sigue aceptando).
-- **Fecha y hora para el modelo:** las instrucciones de sistema llevan siempre la fecha de hoy con el día de la semana
-  y la zona (cambia una vez al día, no estropea la caché del motor) y el último mensaje del usuario lleva la hora
-  (`[Ahora: jueves 2026-12-24, 17:54 hora local (UTC+01:00)]`), solo para el modelo, sin tocar el historial.
-  Antes la fecha solo iba con la búsqueda web activada.
+- **Fecha y hora para el modelo, como herramienta:** `get_datetime`, integrada en KASAII y siempre disponible (también
+  sin servidores MCP), devuelve `Saturday 2026-12-26 15:20:17 CET (UTC+01:00)`. El modelo la pide solo cuando le hace
+  falta. Sustituye a meter la fecha en las instrucciones y la hora en cada pregunta (24-12), que despistaba a los modelos
+  pequeños (con Julio César se ponían a calcular los años transcurridos). Nombre, descripción y resultado en inglés
+  con fecha ISO; el modelo contesta en el idioma del usuario.
 - **mcp-web-mirror v0.2.1 nuevo en «extra»** («Sitio espejo»: copia webs WordPress para leerlas sin conexión y las
   entrega a DOC). rag → v0.18.2 (abre la copia local con `page_url`). Revisado: prueba 51/51, red local bloqueada,
   token en `/mcp`, fallos con `isError`.
@@ -204,6 +213,10 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
+- [ ] Detalles que quedan del chat en bocadillos: opción en ⚙️ para cambiar el nombre del icono del usuario (hoy sale
+      de `$USER`), y el % del prompt leído en «Leyendo tu pregunta…» si llama-server lo da (`return_progress`).
+- [ ] Con modelos ligeros, avisar al activar muchos servidores MCP (las definiciones de sus herramientas tardan en
+      leerse: con solo la Calculadora, Bonsai 1.7B contesta en ~25 s; con 9 servidores, más de un minuto sin señal).
 - **Probar el instalador de Windows** (`KASAII-Setup-x64.exe`, generado por `release.yml`) en un Windows real con la
   lista de `docs/windows.md`. Después: firma del `.exe` (SmartScreen) y, quizá, versión portable (ZIP) para usuarios avanzados.
 - **Alemán en los servidores MCP:** el contrato pide cuatro idiomas (es, en, fr, it). Con KASAII en alemán, un servidor

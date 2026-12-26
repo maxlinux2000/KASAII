@@ -443,15 +443,6 @@
  "🧩 Catálogo de servidores MCP": "🧩 Catalogo dei server MCP",
  "🧪 experimental": "🧪 sperimentale",
  "Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera información actual o que no conozcas con certeza, y cita las URLs.": "Hai accesso a internet con lo strumento web_search. Usalo quando la domanda richiede informazioni recenti o che non conosci con certezza, e cita gli URL.",
- "lunes": "lunedì",
- "martes": "martedì",
- "miércoles": "mercoledì",
- "jueves": "giovedì",
- "viernes": "venerdì",
- "sábado": "sabato",
- "domingo": "domenica",
- "Hoy es {dia} {fecha} (fecha local del usuario, zona {tz}). Úsala para entender «hoy», «mañana», «esta noche» y para comparar con las fechas y horas que den las herramientas: un aviso o evento con fecha posterior todavía no ha empezado.": "Oggi è {dia} {fecha} (data locale dell'utente, fuso {tz}). Usala per capire «oggi», «domani», «stasera» e per confrontare le date e gli orari forniti dagli strumenti: un avviso o un evento con data successiva non è ancora iniziato.",
- "[Ahora: {dia} {fecha}, {hora} hora local ({tz})]": "[Adesso: {dia} {fecha}, ore {hora} locali ({tz})]",
  "(sustituida)": "(sostituita)",
  "Contexto añadido": "Contesto aggiunto",
  "Conversación": "Conversazione",
@@ -469,5 +460,6 @@
  "Pregunta": "Domanda",
  "Respuesta": "Risposta",
  "Veredicto: {v}": "Verdetto: {v}",
- "falló": "non riuscito"
+ "falló": "non riuscito",
+ "Leyendo tu pregunta y las herramientas…": "Sto leggendo la tua domanda e gli strumenti…"
 }

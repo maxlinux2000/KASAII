@@ -215,6 +215,8 @@ Funciones del chat:
 - Panel de **mapa** (WebUI del MCP `maps`) · **acceso a internet** opcional con motor de búsqueda configurable.
 - Pulsar el nombre del modelo en la barra del chat abre **🧠 Modelos y motor**.
 - **Contexto** ½ / ×2 (4K…256K) o número libre · **tema claro/oscuro** · `style.css` editable.
+- La herramienta **`get_datetime`** (integrada en KASAII, siempre disponible) da al modelo la fecha y la hora cuando las
+  necesita (para «hoy», «mañana» o comparar fechas de las herramientas).
 
 **Sigue al motor sola:** la URL de la API y el nombre del modelo se leen de `kasaii_config.json` en cada
 petición. Si cambias el puerto del motor o el modelo activo (Maple u otro ternario), la WebUI no necesita

@@ -399,6 +399,40 @@ def maps_config(probe: bool = True) -> dict[str, Any]:
 # ── Datos de la WebUI: conversaciones y style.css ───────────────────────────
 DATA_DIR = Path(os.environ.get("WEBUI_DATA") or APP_DIR)
 CHATS_DIR = DATA_DIR / "chats"
+def system_user() -> str:
+    """Nombre de la cuenta del sistema ($USER / %USERNAME%) para el icono de las preguntas."""
+    for k in ("USER", "USERNAME", "LOGNAME"):
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            return v[:40]
+    try:
+        import getpass
+        return getpass.getuser()[:40]
+    except Exception:
+        return ""
+
+
+MCP_OFF_PATH = DATA_DIR / "mcp_off.json"     # servidores MCP que el usuario ha desactivado en ⚙️
+_MCP_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+
+def mcp_off_get() -> list[str]:
+    try:
+        v = json.loads(MCP_OFF_PATH.read_text(encoding="utf-8"))
+        return [x for x in v if isinstance(x, str) and _MCP_ID.match(x)] if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def mcp_off_set(sid: str, on: bool) -> list[str]:
+    if not _MCP_ID.match(sid or ""):
+        raise ValueError("id no válido")
+    off = [x for x in mcp_off_get() if x != sid] + ([] if on else [sid])
+    MCP_OFF_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MCP_OFF_PATH.with_name(".mcp_off.tmp")
+    tmp.write_text(json.dumps(sorted(set(off))), encoding="utf-8")
+    os.replace(tmp, MCP_OFF_PATH)
+    return sorted(set(off))
 STYLE_PATH = DATA_DIR / "style.css"
 STYLE_VERSION = 4
 _CHAT_ID = re.compile(r"[a-z0-9]{6,40}")
@@ -664,6 +698,32 @@ WEB_TOOL = {"type": "function", "function": {
     "description": "Busca en internet. Úsala para información reciente o que no conozcas con certeza.",
     "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Consulta de búsqueda"}},
                    "required": ["query"]}}}
+
+
+# ── Fecha y hora: herramienta integrada, siempre disponible ─────────────────
+# El modelo la pide solo cuando le hace falta (meterla en cada mensaje despistaba a los modelos pequeños:
+# con Julio César se ponían a calcular los años transcurridos). En inglés y con fecha ISO: lo entiende cualquier
+# modelo y no hay dudas entre 26/12 y 12/26; el modelo contesta en el idioma del usuario.
+CLOCK_TOOL = {"type": "function", "function": {
+    "name": "get_datetime",
+    "description": "Returns the current local date and time of the user's computer. Call it only when the answer "
+                   "depends on today's date or the current time (today, tomorrow, tonight, how long until or since "
+                   "a date). Not needed for history or general knowledge.",
+    "parameters": {"type": "object", "properties": {}}}}
+_EN_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _utc_offset(d) -> str:
+    off = d.strftime("%z")                     # +0100
+    return f"UTC{off[:3]}:{off[3:]}" if len(off) == 5 else "UTC"
+
+
+def clock_text() -> str:
+    """«Saturday 2026-12-26 15:20:17 CET (UTC+01:00)», hora local del equipo."""
+    d = datetime.datetime.now().astimezone()
+    tz = d.tzname() or ""
+    tz = tz if tz and len(tz) <= 6 else ""     # en Windows el nombre es largo («Romance Standard Time»)
+    return f"{_EN_DAYS[d.weekday()]} {d:%Y-%m-%d %H:%M:%S}{' ' + tz if tz else ''} ({_utc_offset(d)})"
 
 
 def _fetch(url, timeout=15.0, headers=None):
@@ -948,7 +1008,8 @@ def _safe(s: str) -> str:
 
 
 def build_openai_tools(servers, with_web=False):
-    tools, routing = [], {}
+    tools, routing = [CLOCK_TOOL], {"get_datetime": {"clock": True, "schema": CLOCK_TOOL["function"]["parameters"],
+                                                     "tool": "get_datetime"}}
     if with_web:
         tools.append(WEB_TOOL)
         routing["web_search"] = {"web": True, "schema": WEB_TOOL["function"]["parameters"], "tool": "web_search"}
@@ -973,6 +1034,8 @@ def _run_tool(route, name, args, web) -> dict:
     """{"text": …, "ok": bool}"""
     if not route:
         return {"text": _t("La herramienta {name} no existe.", name=name), "ok": False}
+    if route.get("clock"):
+        return {"text": clock_text(), "ok": True}
     if route.get("web"):
         try:
             return {"text": web_search(str(args.get("query") or "").strip(), web.get("engine"), web.get("n")), "ok": True}
@@ -1074,48 +1137,6 @@ def args_notice(name, schema, problem, tries_left: int) -> str:
     return msg
 
 
-def _now():
-    return datetime.datetime.now().astimezone()
-
-
-def _weekday(d) -> str:
-    return (_t("lunes"), _t("martes"), _t("miércoles"), _t("jueves"), _t("viernes"), _t("sábado"),
-            _t("domingo"))[d.weekday()]
-
-
-def _utc_offset(d) -> str:
-    off = d.strftime("%z")                     # +0100
-    return f"UTC{off[:3]}:{off[3:]}" if len(off) == 5 else "UTC"
-
-
-def today_note() -> str:
-    """Fecha de hoy para las instrucciones de sistema. Solo cambia una vez al día, así el motor puede
-    reutilizar lo ya procesado de la conversación (la hora va aparte, al final: add_time_note)."""
-    d = _now()
-    return _t("Hoy es {dia} {fecha} (fecha local del usuario, zona {tz}). Úsala para entender «hoy», «mañana», "
-              "«esta noche» y para comparar con las fechas y horas que den las herramientas: un aviso o evento con "
-              "fecha posterior todavía no ha empezado.", dia=_weekday(d), fecha=d.strftime("%Y-%m-%d"),
-              tz=_utc_offset(d))
-
-
-def add_time_note(messages: list) -> None:
-    """Añade la hora local al último mensaje del usuario (solo para el modelo; el historial guardado no cambia).
-    Va al final para no invalidar la caché del motor en cada minuto."""
-    for i in range(len(messages) - 1, -1, -1):
-        m = messages[i]
-        if m.get("role") != "user":
-            continue
-        d = _now()
-        note = "\n\n" + _t("[Ahora: {dia} {fecha}, {hora} hora local ({tz})]", dia=_weekday(d),
-                              fecha=d.strftime("%Y-%m-%d"), hora=d.strftime("%H:%M"), tz=_utc_offset(d))
-        c = m.get("content")
-        if isinstance(c, str):
-            messages[i] = {**m, "content": c + note}
-        elif isinstance(c, list):
-            messages[i] = {**m, "content": c + [{"type": "text", "text": note.strip()}]}
-        return
-
-
 def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384,
                  url=None, model=None, extra=None, system_extra=None, ids=None):
     """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done).
@@ -1130,8 +1151,7 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
         tools, routing = build_openai_tools([by_id[i] for i in enabled_ids if i in by_id], bool(web.get("enabled")))
         messages = list(messages)
         maps_id = maps_config(False)["id"]
-        notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario."),
-                                                             today_note()]
+        notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario.")]
         if web.get("enabled"):
             notes.append(_t("Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera "
                             "información actual o que no conozcas con certeza, y cita las URLs."))
@@ -1141,7 +1161,6 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
                 messages[0] = {"role": "system", "content": messages[0]["content"] + "\n\n" + note}
             else:
                 messages.insert(0, {"role": "system", "content": note})
-        add_time_note(messages)
         max_tokens = min(max_tokens, max(256, num_ctx // 2))
         notified = False
         comp = prompt = 0
@@ -1176,7 +1195,8 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
                 is_map = (not problem and bool(route.get("server")) and route["server"]["id"] == maps_id
                           and route["tool"] in MAP_VIEW_TOOLS)
                 yield {"type": "tool_start", "id": c["id"], "name": c["name"], "arguments": args, "map_tool": is_map,
-                       "server": (route.get("server") or {}).get("id") or ("web" if route.get("web") else None),
+                       "server": (route.get("server") or {}).get("id") or ("web" if route.get("web") else
+                                                                   "kasaii" if route.get("clock") else None),
                        "tool": route.get("tool") or c["name"]}
                 if not route:
                     res = _run_tool(None, c["name"], args, web)
@@ -1362,6 +1382,21 @@ HTML = r"""<!DOCTYPE html>
 .k-hero{width:min(560px,92%);height:auto}
 .k-word{margin:6px 0 0;font-size:clamp(34px,6vw,56px);font-weight:900;letter-spacing:.12em;color:var(--text);line-height:1}
 .k-tag{margin:0;font-size:15px;color:var(--muted)}
+/* Chat en bocadillos: KASAII a la izquierda, el usuario a la derecha, cada uno con su icono redondo */
+#messages>.msg{position:relative}
+#messages>.msg.user{width:fit-content;max-width:min(78%,640px);margin:0 max(46px,calc((100% - 820px)/2 + 46px)) 0 auto;border-radius:16px 16px 4px 16px}
+#messages>.msg.assistant{width:auto;max-width:774px;margin:0 auto 0 max(46px,calc((100% - 820px)/2 + 46px));border-radius:16px 16px 16px 4px}
+#messages>.msg.context{margin-left:auto}
+#messages>.msg .av{position:absolute;top:2px;width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font:600 13px/1 system-ui,sans-serif;color:#fff;letter-spacing:.3px;user-select:none}
+#messages>.msg.user .av{right:-44px}
+#messages>.msg.assistant .av{left:-44px;background:var(--bg2);border:1px solid var(--border);padding:4px;box-sizing:border-box}
+#messages>.msg.waiting .av{animation:k-pulse 1.4s ease-in-out infinite}
+@keyframes k-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}
+@media (prefers-reduced-motion:reduce){#messages>.msg.waiting .av{animation:none;outline:2px solid var(--accent)}}
+#messages>.msg.waiting .msg-actions{display:none}
+.k-wait{color:var(--muted);margin:0}.k-secs{font-variant-numeric:tabular-nums;opacity:.8}
+@media (max-width:640px){#messages>.msg.user,#messages>.msg.assistant{margin:0;max-width:100%;width:auto}#messages>.msg .av{display:none}}
 /* Menú ☰ de las conversaciones */
 .chat-menu-btn{font-size:15px;line-height:1;padding:4px 9px}
 .chat-menu{position:fixed;z-index:9999;min-width:230px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;
@@ -1385,7 +1420,14 @@ background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:
 .tb-table{width:100%;border-collapse:collapse;font-size:13px}
 .tb-table th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:6px 8px;border-bottom:1px solid var(--border)}
 .tb-table td{padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:middle}
-.tb-table tr.active td{background:var(--user-bg)}
+.tb-table tr.active td{background:#C4322A;color:#fff;font-weight:600}
+.tb-table tr.active td code,.tb-table tr.active td .tb-hint,.tb-table tr.active td a{color:#fff}
+:root[data-theme=light] .tb-table tr.active td{background:#FFD84D;color:#141416}
+:root[data-theme=light] .tb-table tr.active td code,:root[data-theme=light] .tb-table tr.active td .tb-hint,:root[data-theme=light] .tb-table tr.active td a{color:#141416}
+.st-card.active{background:#C4322A;border-color:#C4322A;color:#fff}
+.st-card.active .st-meta,.st-card.active .st-sum,.st-card.active .tb-hint,.st-card.active a{color:#fff}
+:root[data-theme=light] .st-card.active{background:#FFD84D;border-color:#E0B400;color:#141416}
+:root[data-theme=light] .st-card.active .st-meta,:root[data-theme=light] .st-card.active .st-sum,:root[data-theme=light] .st-card.active .tb-hint,:root[data-theme=light] .st-card.active a{color:#141416}
 .tb-table .nt{font-size:12px;color:var(--muted)}
 .tb-table td.act{text-align:right;white-space:nowrap}
 .tb-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px 14px}
@@ -1784,6 +1826,7 @@ async function api(path,opts){const r=await fetch(path,opts);const ct=r.headers.
   if(!r.ok)throw new Error(r.statusText);return r}
 async function loadMeta(){
   const m=await api('/api/meta');
+  state.user=m.user||'';if(m.user&&state.messages.length)renderMessages();
   if(m.lang)renderLang(m.lang);
   document.getElementById('api-url').textContent=m.engine_url;
   document.getElementById('ia-dir').textContent=m.ia_dir;
@@ -1796,8 +1839,9 @@ async function loadMcp(){
   if(state.mcpSig===sig)return;   // sin cambios: no se repinta (no se pierden las casillas marcadas)
   state.mcpSig=sig;
   state.mcp=data.servers||[];
-  state.mcp.forEach(s=>{if(state.enabled[s.id]===undefined)state.enabled[s.id]=true});
-  document.getElementById('mcp-count').textContent=state.mcp.length+'/'+state.mcp.length+' MCP';
+  const off=new Set(data.off||[]);   // los desactivados se recuerdan (IA/webui/mcp_off.json); uno nuevo empieza activado
+  state.mcp.forEach(s=>{if(state.enabled[s.id]===undefined)state.enabled[s.id]=!off.has(s.id)});
+  mcpCount();
   renderMcp();
 }
 function renderMcp(){
@@ -1806,7 +1850,9 @@ function renderMcp(){
   el.innerHTML=state.mcp.map(s=>`<div class="mcp-item"><label class="switch"><input type="checkbox" ${state.enabled[s.id]?'checked':''} onchange="toggleMcp(${ja(s.id)},this.checked)"/><span class="slider"></span></label>
     <div><div class="name">${esc(s.display_name||s.name)}</div><div class="desc">${esc(s.description||'')}</div><div class="url">${esc(s.url)}</div></div></div>`).join('');
 }
-function toggleMcp(id,on){state.enabled[id]=on;document.getElementById('mcp-count').textContent=Object.values(state.enabled).filter(Boolean).length+'/'+state.mcp.length+' MCP'}
+function mcpCount(){document.getElementById('mcp-count').textContent=state.mcp.filter(s=>state.enabled[s.id]).length+'/'+state.mcp.length+' MCP'}
+function toggleMcp(id,on){state.enabled[id]=on;mcpCount();
+  fetch('/api/mcp/enabled',{method:'POST',headers:{'Content-Type':'application/json','X-Kasaii-Admin':'1'},body:JSON.stringify({id,on})}).catch(()=>{})}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
 /* ── Idioma: «Automático» = el del sistema (inglés si no es español, inglés, francés, italiano o alemán) ── */
@@ -1920,7 +1966,10 @@ function paintAssistant(d,m){
   const tt=m.tool_trace||[],sig=tt.map(t=>t.id+(t.result==null?0:1)).join();
   if(d._sig!==sig){d._sig=sig;const sl=d.querySelector('.slot-tools');sl.innerHTML=toolsHtml(m);
     const o=sl.firstElementChild;if(o)o.addEventListener('toggle',ev=>{if(ev.target===o)m._toolsOpen=o.open})}
-  d.querySelector('.answer').innerHTML=(m.wake&&!m.content)?'<p class="k-wake"><span class="k-spin" aria-hidden="true"></span>'+esc(m.wake)+'</p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
+  const wait=waitingFirst(m),mb=d.classList.contains('msg')?d:d.querySelector('.msg');if(mb)mb.classList.toggle('waiting',wait);
+  if(wait&&!m._t0)m._t0=Date.now();
+  d.querySelector('.answer').innerHTML=(m.wake&&!m.content)?'<p class="k-wake"><span class="k-spin" aria-hidden="true"></span>'+esc(m.wake)+'</p>':
+    wait?'<p class="k-wait">'+esc(tr('Leyendo tu pregunta y las herramientas…'))+' <span class="k-secs">'+Math.round((Date.now()-m._t0)/1000)+' s</span></p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
   d.querySelector('.slot-err').innerHTML=m.error?'<span class="err">'+esc(m.error)+'</span>':'';
   const vs=d.querySelector('.vslot');if(vs)vs.innerHTML=m.verdict?(m.verdict==='approved'?'<span class="vbadge ok">'+tr('✔ APROBADO')+'</span>':'<span class="vbadge ch">'+tr('✎ CAMBIOS')+'</span>'):'';
   const se=d.querySelector('.slot-end');if(se)se.innerHTML=m.debateEnd?'<div class="dbt-end">'+(m.debateEnd.approved?tr('✔ El revisor aprueba la respuesta (ronda {n}).',{n:m.debateEnd.rounds}):tr('Sin acuerdo tras {n} rondas: la última respuesta del autor queda con los cambios pendientes que señala el revisor.',{n:m.debateEnd.rounds}))+'</div>':'';
@@ -1933,12 +1982,23 @@ function agentEl(m,i){   // burbuja del debate: el autor a un lado, el revisor a
   if(a.color){if(a.color.dark)d.style.setProperty('--ab-d',a.color.dark);if(a.color.light)d.style.setProperty('--ab-l',a.color.light)}
   d.innerHTML=`<div class="agent-h"><span>${esc(a.emoji||'')} ${esc(a.name||'')}</span><span class="am">${esc(a.model||'')}</span><span class="vslot" style="margin-left:auto"></span></div>`+ASSIST_SLOTS();
   w.appendChild(d);w.insertAdjacentHTML('beforeend','<div class="slot-end"></div>');paintAssistant(w,m);return w}
+/* Iconos redondos: KASAII a la izquierda de sus respuestas (late mientras trabaja) y el usuario a la derecha de sus
+   preguntas, con las iniciales del nombre de su cuenta ($USER) y un color fijo sacado del nombre */
+const KAV='<img class="av" src="/favicon.svg" alt="" aria-hidden="true"/>';
+function userAv(){const u=state.user||'';if(!u)return '';
+  const ini=(u.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').length>1?u.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').slice(0,2).map(w=>w[0]).join(''):u.replace(/[^\p{L}\p{N}]/gu,'').slice(0,2))||'?';
+  let h=0;for(const c of u)h=(h*31+c.codePointAt(0))%360;
+  return `<span class="av u" style="background:hsl(${h},50%,42%)" title="${esc(u)}" aria-hidden="true">${esc(ini.toUpperCase())}</span>`}
+function waitingFirst(m){return m&&m._live&&!m.content&&!(m.thinking||'').trim()&&!(m.tool_trace||[]).length&&!m.wake&&!m.error}
 function msgEl(m,i){
   if(m.agent)return agentEl(m,i);
   const d=document.createElement('div');d.className='msg '+m.role+(m._context?' context':'');d.dataset.i=i;
-  if(m.role==='user')d.innerHTML=`<div class="txt">${esc(m.content)}</div><div class="msg-actions"><button class="ibtn" data-a="edit" title="${esc(tr('Corregir la pregunta y reenviarla'))}">${tr('✏️ Editar')}</button><button class="ibtn" data-a="copy">${tr('📋 Copiar pregunta')}</button></div>`;
-  else{d.innerHTML='<div class="meta"></div><div class="slot-think"></div><div class="slot-tools"></div><div class="answer md"></div><div class="slot-err"></div><div class="msg-actions"><button class="ibtn" data-a="copymd" title="'+esc(tr('Copia el texto tal cual, con su código markdown'))+'">'+tr('📋 Copiar Respuesta MD')+'</button><button class="ibtn" data-a="copytxt" title="'+esc(tr('Copia el texto sin sintaxis markdown'))+'">'+tr('📋 Copiar Respuesta')+'</button><button class="ibtn" data-a="copyall" title="'+esc(tr('Razonamiento + respuesta'))+'">'+tr('📋 Copiar Respuesta + Razonamiento')+'</button></div>';paintAssistant(d,m)}
+  if(m.role==='user')d.innerHTML=userAv()+`<div class="txt">${esc(m.content)}</div><div class="msg-actions"><button class="ibtn" data-a="edit" title="${esc(tr('Corregir la pregunta y reenviarla'))}">${tr('✏️ Editar')}</button><button class="ibtn" data-a="copy">${tr('📋 Copiar pregunta')}</button></div>`;
+  else{d.innerHTML=KAV+'<div class="meta"></div><div class="slot-think"></div><div class="slot-tools"></div><div class="answer md"></div><div class="slot-err"></div><div class="msg-actions"><button class="ibtn" data-a="copymd" title="'+esc(tr('Copia el texto tal cual, con su código markdown'))+'">'+tr('📋 Copiar Respuesta MD')+'</button><button class="ibtn" data-a="copytxt" title="'+esc(tr('Copia el texto sin sintaxis markdown'))+'">'+tr('📋 Copiar Respuesta')+'</button><button class="ibtn" data-a="copyall" title="'+esc(tr('Razonamiento + respuesta'))+'">'+tr('📋 Copiar Respuesta + Razonamiento')+'</button></div>';paintAssistant(d,m)}
   return d}
+setInterval(()=>{   // cuenta los segundos mientras el modelo lee la pregunta (antes del primer texto)
+  if(!state.busy)return;const els=$('messages').querySelectorAll('.msg[data-i]'),d=els[els.length-1];if(!d)return;
+  const m=state.messages[+d.dataset.i];if(waitingFirst(m))paintAssistant(d.closest('.agent-row')||d,m)},1000);
 function renderMessages(){
   const box=$('messages');
   if(!state.messages.length){box.innerHTML=$('empty-tpl').innerHTML;return}
@@ -2731,7 +2791,7 @@ function modelCard(m){const r=reqText(m.requirements).map(esc).join('<br>');
   const b=[];if(!m.present)b.push(`<button type="button" class="btn primary sm" ${adm.jobRunning?'disabled':''} onclick="admPrepare(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
   else if(!m.active)b.push(`<button type="button" class="btn sm" onclick="admUse(${ja(m.id)})">${tr('★ Usar como principal')}</button>`);
   if(m.present)b.push(`<button type="button" class="btn sm" onclick="admRemove(${ja(m.id)})">${tr('🗑 Borrar el fichero')}</button>`);
-  return `<div class="st-card" style="cursor:default"><div class="st-top"><span class="st-ico">${esc(m.icon||'🧠')}</span><div style="min-width:0"><div class="st-name">${esc(m.label)}</div><div class="st-meta">${esc(m.size_hint)}${m.quant?' · '+esc(m.quant):''}</div></div></div>
+  return `<div class="st-card${m.active?' active':''}" style="cursor:default"><div class="st-top"><span class="st-ico">${esc(m.icon||'🧠')}</span><div style="min-width:0"><div class="st-name">${m.active?'★ ':''}${esc(m.label)}</div><div class="st-meta">${esc(m.size_hint)}${m.quant?' · '+esc(m.quant):''}</div></div></div>
     <div>${m.experimental?'<span class="badge setup">'+tr('🧪 experimental')+'</span> ':''}${m.present?'<span class="badge ok">'+tr('✔ descargado')+'</span>':''}${(m.roles||[]).includes('reviewer')?' <span class="badge">'+tr('🥊 revisor')+'</span>':''}</div>
     <div class="st-sum">${esc(m.notes||'')}</div><div class="st-meta">${r}${m.license?'<br>'+esc(tr('Licencia {l}',{l:m.license}))+(m.attribution?' · '+esc(m.attribution):''):''}</div>
     <div class="st-acts">${b.join(' ')}${m.homepage?` <a class="tb-hint" href="${esc(m.homepage)}" target="_blank" rel="noopener">${tr('ficha ↗')}</a>`:''}</div></div>`}
@@ -3090,7 +3150,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/meta":
             self._json(200, {"engine_url": engine_url(), "model": engine_model(), "admin": admin_api() is not None,
                 "ia_dir": str(IA_DIR), "mcp_root": str(MCP_ROOT), "host": HOST, "port": PORT,
-                "lang": lang_info()}); return
+                "lang": lang_info(), "user": system_user()}); return
         if path == "/api/apps":
             self._json(200, {"apps": mcp_apps(), "boot": BOOT_ID}); return
         if path == "/api/admin/store/asset":
@@ -3119,7 +3179,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/maps":
             self._json(200, maps_config(parse_qs(parsed.query).get("probe", ["1"])[0] != "0")); return
         if path == "/api/mcp":
-            self._json(200, {"servers": discover_mcp_servers(), "boot": BOOT_ID}); return
+            self._json(200, {"servers": discover_mcp_servers(), "boot": BOOT_ID, "off": mcp_off_get()}); return
         self._json(404, {"error": "not found"})
 
     def do_PUT(self):
@@ -3170,6 +3230,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "invalid json"}); return
             code, obj = mod.handle("POST", path, parse_qs(parsed.query), body if isinstance(body, dict) else {})
             self._json(code, obj); return
+        if path == "/api/mcp/enabled":
+            if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
+                self._json(403, {"error": "forbidden"}); return
+            try:
+                body = json.loads(raw.decode() or "{}")
+                off = mcp_off_set(str(body.get("id") or ""), bool(body.get("on")))
+            except (ValueError, AttributeError, OSError) as e:
+                self._json(400, {"error": str(e)}); return
+            self._json(200, {"ok": True, "off": off}); return
         if path == "/api/lang":
             if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
                 self._json(403, {"error": "forbidden"}); return
