@@ -230,6 +230,12 @@ Funktionen des Chats:
 - **Kontext** ½ / ×2 (4K…256K) oder eine beliebige Zahl · **helles/dunkles Design** · bearbeitbare `style.css`.
 - Das Werkzeug **`get_datetime`** (in KASAII eingebaut, immer verfügbar) gibt dem Modell das heutige Datum und die
   Uhrzeit, wenn es sie braucht (für „heute“, „morgen“ oder um Daten der Werkzeuge zu vergleichen).
+- **Werkzeuge bei Bedarf** (⚙️ → Werkzeuge, Standard): Das Modell sieht nur `list_tools`, `describe_tool` und
+  `use_tool` und eine Zeile mit den aktiven Servern und fordert das Werkzeug an, das es braucht. Die Liste ändert sich
+  nie, daher liest die Engine die Unterhaltung nicht neu, und kleine Modelle sind schneller und denken besser nach.
+  „Immer alle“ ist der bisherige Modus.
+- **Denken** (⚙️): Grenze für das Nachdenken pro Frage (je nach Modell · wenig · normal · ohne Grenze). Leichte Modelle
+  bringen ihre eigene in ihrem Katalog-Steckbrief mit.
 
 **Sie folgt der Engine von selbst:** URL der API und Modellname werden bei jeder Anfrage aus `kasaii_config.json` gelesen.
 Wenn du den Port der Engine oder das aktive Modell (Maple oder ein anderes ternäres Modell) änderst, muss die WebUI nicht neu

@@ -219,6 +219,12 @@ Fonctions du chat :
 - **Contexte** ½ / ×2 (4K…256K) ou valeur libre · **thème clair/sombre** · `style.css` modifiable.
 - L'outil **`get_datetime`** (intégré à KASAII, toujours disponible) donne au modèle la date et l'heure quand il en a
   besoin (pour « aujourd'hui », « demain » ou comparer les dates des outils).
+- **Outils à la demande** (⚙️ → Outils, par défaut) : le modèle ne voit que `list_tools`, `describe_tool` et
+  `use_tool` et une ligne avec les serveurs actifs ; il demande l'outil dont il a besoin. La liste ne change jamais, le
+  moteur ne relit donc pas la conversation, et les petits modèles vont plus vite et raisonnent mieux. « Toutes,
+  toujours » est l'ancien mode.
+- **Réflexion** (⚙️) : limite de raisonnement par question (selon le modèle · peu · normal · sans limite). Les modèles
+  légers apportent la leur dans leur fiche du catalogue.
 
 **Elle suit le moteur toute seule :** l'URL de l'API et le nom du modèle sont lus dans `kasaii_config.json` à chaque
 requête. Si vous changez le port du moteur ou le modèle actif (Maple ou un autre modèle ternaire), la WebUI n'a pas

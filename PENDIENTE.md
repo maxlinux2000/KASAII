@@ -1,6 +1,29 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.x (hasta 2.7.3)
+## Hecho en 2.7.x (hasta 2.7.4)
+- **Catálogo 30-12, todos los servidores con alemán:** calculator v1.2.0, rag v0.20.1, maps v1.4.3, office v1.1.0,
+  youtube-transcript v1.4.0, rss v1.2.0, meteo v0.4.0 (avisos de Europa con MeteoAlarm; ahora con configuración inicial
+  para elegir qué vigilar), web-mirror v0.3.0. Nombre, descripción e instalación copiados de cada `kasaii.json` (5
+  idiomas). Revisado: etiqueta = `main`, versión = etiqueta, traducciones completas, tests; instalación probada con
+  KASAII de calculator, meteo, rss y office. Wikipedia v2.0.3 (alemán; en Windows ahora `install.ps1 -Target … -NoService`).
+- **Contrato MCP con alemán:** cinco idiomas obligatorios (es, en, fr, it, de) en textos, `kasaii.json`, `mcp.json`,
+  ficheros de traducción y README (`README.de.md`, barra de banderas con 🇩🇪). Nota de transición: los servidores
+  publicados con cuatro idiomas siguen funcionando (lo que falte sale en inglés) y añaden el alemán en su próxima
+  versión. En `docs/contrato-mcp.md` y en el documento del contrato.
+- **Herramientas bajo demanda** (⚙️ → Herramientas, por defecto): el modelo ve siempre las mismas
+  (`get_datetime`, `web_search` si está activa, `list_tools`, `describe_tool`, `use_tool`) y una línea con los
+  servidores activos. `use_tool` pasa por la misma comprobación de parámetros (el aviso enseña la forma `use_tool(…)`).
+  La nota de herramientas del chat añade la forma corta de las ya usadas, para llamarlas directamente. La lista no
+  cambia nunca: la caché del motor se aprovecha de una pregunta a otra. «Todas siempre» = el modo anterior.
+- **Pensar** (⚙️): según el modelo · poco (1024) · normal (4096) · sin límite, mandado en cada petición
+  (`reasoning_budget_tokens` + `reasoning_budget_message`). Los Bonsai traen `--reasoning-budget` en su ficha
+  (4096 el 1.7B y el 4B, 8192 el 8B).
+- **«Leyendo tu pregunta… 45 % · 12 s»**: el motor informa del avance de la lectura (`return_progress`).
+- **Tu nombre** (⚙️) para el icono de las preguntas (vacío = la cuenta del sistema).
+- **Maple Pro (comunidad, experimental)** en el catálogo (6,3 GB, ~8 GB de RAM, sha256 comprobado el 30-12). Los
+  modelos experimentales (Maple Pro, Nemotron) ya no salen en el asistente de primeros pasos, solo en la Tienda.
+- Catálogo: meteo → v0.3.0 (cobertura de Cataluña y fronteras, avisos costeros, arranque rápido en macOS, instalador
+  UTF-8 en Windows). El resto, sin etiquetas nuevas (RAG sigue en v0.18.2: no hay cambios desde el 24-12).
 - **Chat en bocadillos:** respuestas a la izquierda con el logo de KASAII redondo, preguntas a la derecha con un icono
   redondo con las iniciales de la cuenta del sistema (`$USER`, color fijo por nombre). Mientras el modelo no ha escrito
   nada, el logo late y la burbuja dice «Leyendo tu pregunta y las herramientas… 42 s» (sin animación con «reducir
@@ -213,16 +236,13 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
-- [ ] Detalles que quedan del chat en bocadillos: opción en ⚙️ para cambiar el nombre del icono del usuario (hoy sale
-      de `$USER`), y el % del prompt leído en «Leyendo tu pregunta…» si llama-server lo da (`return_progress`).
-- [ ] Con modelos ligeros, avisar al activar muchos servidores MCP (las definiciones de sus herramientas tardan en
-      leerse: con solo la Calculadora, Bonsai 1.7B contesta en ~25 s; con 9 servidores, más de un minuto sin señal).
+- [ ] **Probar las herramientas bajo demanda con modelos reales** (Maple, Maple Pro, Bonsai): ¿llaman a
+      `describe_tool` y `use_tool` sin liarse? ¿Usan la línea de servidores para ir directos? Comparar velocidad y
+      calidad con «Todas siempre». Si un modelo no se entiende con ellas, poder fijar el modo por modelo en el catálogo.
 - **Probar el instalador de Windows** (`KASAII-Setup-x64.exe`, generado por `release.yml`) en un Windows real con la
   lista de `docs/windows.md`. Después: firma del `.exe` (SmartScreen) y, quizá, versión portable (ZIP) para usuarios avanzados.
-- **Alemán en los servidores MCP:** el contrato pide cuatro idiomas (es, en, fr, it). Con KASAII en alemán, un servidor
-  sin `de` responde en inglés. Decidir si el alemán pasa a ser obligatorio en el contrato o solo recomendado.
 - **Revisar el alemán con alguien nativo**, sobre todo los textos largos del asistente y de la tienda.
-- **mcp-rag v0.18.2:** en `mdview.py`, el enlace automático `<https://…>` no escapa las comillas (`html.escape(…, quote=False)`).
+- **mcp-rag (sigue en v0.20.1):** en `mdview.py`, el enlace automático `<https://…>` no escapa las comillas (`html.escape(…, quote=False)`).
   La CSP del visor impide ejecutar nada, pero conviene escaparlo.
 - [ ] Probar en equipos reales: velocidad de Nemotron en CPU, si llama bien a las herramientas MCP, y el debate
       completo con los modelos de verdad (aquí solo se probó con un motor simulado).
@@ -244,7 +264,7 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
 - [ ] Debate: que el usuario pueda escribir en mitad del debate (tercer participante).
 - [ ] Debate: probar `--slot-save-path` para no releer el historial al cambiar de modelo en modo «turnos»
       (comprobar con la arquitectura híbrida de Nemotron).
-- [ ] mcp-rag: añadir a `tesseract` y `ocrmypdf` en su `kasaii.json` un `check` y los nombres de paquete
+- [x] mcp-rag: añadir a `tesseract` y `ocrmypdf` en su `kasaii.json` un `check` y los nombres de paquete (hecho en v0.20.x, con los paquetes de idioma)
       (`"apt": ["tesseract-ocr"]`, `"apt": ["ocrmypdf"]`) y enlaces de descarga, para que KASAII pueda instalarlos.
 - [ ] Probar Ternary Bonsai 1.7B, 4B y 8B en equipos modestos de verdad (velocidad, si responde bien en español, herramientas).
 - [ ] Más modelos en el catálogo si hacen falta (p. ej. Bonsai 2.5 27B Q2_0 como revisor para equipos con GPU o

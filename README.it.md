@@ -218,6 +218,12 @@ Funzioni della chat:
 - **Contesto** ½ / ×2 (4K…256K) o numero libero · **tema chiaro/scuro** · `style.css` modificabile.
 - Lo strumento **`get_datetime`** (integrato in KASAII, sempre disponibile) dà al modello data e ora quando gli servono
   (per «oggi», «domani» o per confrontare le date degli strumenti).
+- **Strumenti su richiesta** (⚙️ → Strumenti, predefinito): il modello vede solo `list_tools`, `describe_tool` e
+  `use_tool` e una riga con i server attivi; chiede lo strumento che gli serve. L'elenco non cambia mai, quindi il
+  motore non rilegge la conversazione, e i modelli piccoli sono più veloci e ragionano meglio. «Tutti sempre» è la
+  modalità di prima.
+- **Ragionamento** (⚙️): limite di ragionamento per domanda (in base al modello · poco · normale · senza limite). I
+  modelli leggeri portano il proprio nella loro scheda del catalogo.
 
 **Segue il motore da sola:** l'URL dell'API e il nome del modello si leggono da `kasaii_config.json` a ogni
 richiesta. Se cambi la porta del motore o il modello attivo (Maple o un altro ternario), la WebUI non ha bisogno di

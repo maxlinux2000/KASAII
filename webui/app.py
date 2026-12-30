@@ -902,13 +902,28 @@ class ThinkSplitter:
             return out
 
 
+# Límite de razonamiento por pregunta (llama-server b9982+: reasoning_budget_tokens / reasoning_budget_message).
+# «auto» no manda nada: vale el del modelo (p. ej. --reasoning-budget en los ajustes del catálogo) o ninguno.
+THINK_BUDGETS = {"short": 1024, "medium": 4096, "unlimited": -1}
+THINK_MESSAGE = ("Thinking budget reached. Stop planning now and write the final answer, "
+                 "following every constraint of the request.")
+
+
+def think_extra(v) -> dict | None:
+    n = THINK_BUDGETS.get(str(v or ""))
+    if n is None:
+        return None
+    return {"reasoning_budget_tokens": n, **({"reasoning_budget_message": THINK_MESSAGE} if n > 0 else {})}
+
+
 def engine_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ctx=None, url=None, model=None, extra=None):
     """Genera eventos {'type': 'thinking'|'content', 'text'} y al final {'type': 'end', ...}.
     url/model: otro motor (el revisor de los debates); extra: campos añadidos a la petición."""
     global _SEND_NUM_CTX
     base_url = url or engine_url()
     payload = {"model": model or engine_model(), "messages": messages, "temperature": temperature,
-               "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True}}
+               "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True},
+               "return_progress": True}    # llama-server: avanza la lectura del prompt («Leyendo… 45 %»)
     if extra:
         payload.update(extra)
     if tools:
@@ -976,6 +991,10 @@ def engine_stream(messages, tools=None, temperature=0.6, max_tokens=4096, num_ct
             except json.JSONDecodeError:
                 continue
             usage = obj.get("usage") or usage
+            pp = obj.get("prompt_progress")
+            if isinstance(pp, dict) and pp.get("total"):
+                yield {"type": "progress", "total": pp.get("total"), "cache": pp.get("cache") or 0,
+                       "processed": pp.get("processed") or 0}
             ch = obj.get("choices") or []
             if ch:
                 yield from consume(ch[0].get("delta") or {})
@@ -1026,8 +1045,102 @@ def build_openai_tools(servers, with_web=False):
             schema = t.get("inputSchema") or t.get("input_schema") or {"type": "object", "properties": {}}
             tools.append({"type": "function", "function": {
                 "name": full, "description": (t.get("description") or name)[:500], "parameters": schema}})
-            routing[full] = {"server": srv, "tool": name, "schema": schema}
+            routing[full] = {"server": srv, "tool": name, "schema": schema, "desc": t.get("description") or ""}
     return tools, routing
+
+
+# ── Herramientas bajo demanda ──
+# El modelo ve siempre las mismas pocas herramientas (la lista no cambia nunca, así llama.cpp reutiliza lo ya leído):
+# list_tools / describe_tool / use_tool. Las de los servidores MCP se describen y se ejecutan a través de ellas.
+DEMAND_TOOLS = [
+    {"type": "function", "function": {
+        "name": "list_tools",
+        "description": "Lists the extra tools installed (from the user's tool servers): name and a one-line summary. "
+                       "Call it when you need a tool you don't know yet.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "describe_tool",
+        "description": "Returns how to call one or more extra tools: what they do, their parameters and an example. "
+                       "Call it before using a tool for the first time.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "Tool name (or several, separated by commas)"}},
+            "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "use_tool",
+        "description": "Runs an extra tool. Use describe_tool first to know its parameters.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "Tool name, as given by list_tools or describe_tool"},
+            "arguments": {"type": "object", "description": "The tool's parameters"}},
+            "required": ["name"]}}},
+]
+DEMAND_NAMES = {t["function"]["name"] for t in DEMAND_TOOLS}
+_DEMAND_SCHEMA = {t["function"]["name"]: t["function"]["parameters"] for t in DEMAND_TOOLS}
+
+
+def _first_sentence(s: str, n: int = 110) -> str:
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    m = re.match(r"(.+?[.!?])(\s|$)", s)
+    s = m.group(1) if m and len(m.group(1)) <= n else s
+    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+
+
+def demand_setup(tools: list, routing: dict) -> tuple[list, str]:
+    """(herramientas que ve el modelo, línea para las instrucciones). Sin herramientas de servidores → nada cambia."""
+    srv = {}
+    for r in routing.values():
+        if r.get("server"):
+            s = r["server"]
+            srv.setdefault(s["id"], [s, 0])[1] += 1
+    if not srv:
+        return tools, ""
+    base = [x for x in tools if x["function"]["name"] in ("get_datetime", "web_search")]
+    lines = [f'{s.get("display_name") or s["id"]} ({_first_sentence(s.get("description") or "", 70) or n})'
+             for s, n in srv.values()]
+    return base + DEMAND_TOOLS, _t("Tienes más herramientas bajo demanda, de estos servidores: {l}. Para usar una: "
+                                   "describe_tool(name) te da sus parámetros y use_tool(name, arguments) la ejecuta; "
+                                   "list_tools las lista todas. Úsalas solo si la pregunta lo necesita.",
+                                   l="; ".join(lines))
+
+
+def demand_list(routing: dict) -> str:
+    out, cur = [], None
+    for name, r in routing.items():
+        s = r.get("server")
+        if not s:
+            continue
+        if s["id"] != cur:
+            cur = s["id"]
+            out.append(f'# {s.get("display_name") or s["id"]}')
+        out.append(f"- {name}: {_first_sentence(r.get('desc') or r.get('tool') or '')}")
+    return "\n".join(out) or _t("No hay herramientas adicionales activas.")
+
+
+def demand_resolve(routing: dict, name) -> str | None:
+    """Nombre real de una herramienta de servidor: exacto, sin el prefijo del servidor o sin mayúsculas."""
+    name = str(name or "").strip().strip("`\"'")
+    if not name:
+        return None
+    if name in routing and routing[name].get("server"):
+        return name
+    low = name.lower()
+    hits = [k for k, r in routing.items() if r.get("server") and (k.lower() == low or r["tool"].lower() == low
+                                                                    or k.lower().endswith("__" + low))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def demand_describe(routing: dict, names) -> tuple[str, bool]:
+    asked = [x.strip() for x in (names if isinstance(names, list) else str(names or "").split(",")) if str(x).strip()]
+    out, ok = [], bool(asked)
+    for a in asked[:6]:
+        real = demand_resolve(routing, a)
+        if not real:
+            ok = False
+            out.append(_t("{name}: no existe. Mira list_tools.", name=a))
+            continue
+        r = routing[real]
+        out.append(f"{real}: {(r.get('desc') or r['tool'])[:400]}\n"
+                   + _t("Uso: {u}", u=f'use_tool(name="{real}", arguments={tool_usage(r.get("schema") or {})})'))
+    return ("\n\n".join(out) or _t("Indica el nombre de la herramienta.")), ok
 
 
 def _run_tool(route, name, args, web) -> dict:
@@ -1128,8 +1241,11 @@ def check_args(schema, raw):
     return args, None
 
 
-def args_notice(name, schema, problem, tries_left: int) -> str:
-    msg = _t("{tool}: {p}. No se ha ejecutado. Uso: {u}", tool=name, p=problem, u=tool_usage(schema or {}))
+def args_notice(name, schema, problem, tries_left: int, via=None) -> str:
+    u = tool_usage(schema or {})
+    if via == "use_tool":                     # herramientas bajo demanda: el ejemplo, con la forma de use_tool
+        u = f'use_tool(name="{name}", arguments={u})'
+    msg = _t("{tool}: {p}. No se ha ejecutado. Uso: {u}", tool=name, p=problem, u=u)
     if len(msg) > USAGE_MAX:
         msg = msg[:USAGE_MAX - 1] + "…"
     if tries_left <= 0:
@@ -1138,7 +1254,7 @@ def args_notice(name, schema, problem, tries_left: int) -> str:
 
 
 def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, max_rounds=5, num_ctx=16384,
-                 url=None, model=None, extra=None, system_extra=None, ids=None):
+                 url=None, model=None, extra=None, system_extra=None, ids=None, tool_mode="all"):
     """Bucle agente con eventos en directo (thinking/content/tool_start/tool_result/stats/error/done).
     url/model/extra/system_extra: para los turnos del debate (otro motor e instrucciones de su papel).
     ids: {"chat_id", "turn_id"} de este turno (para la memoria de herramientas, fase 2)."""
@@ -1149,9 +1265,15 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
     try:
         by_id = {s["id"]: s for s in discover_mcp_servers()}
         tools, routing = build_openai_tools([by_id[i] for i in enabled_ids if i in by_id], bool(web.get("enabled")))
+        demand, demand_note = False, ""
+        if tool_mode == "demand":
+            tools, demand_note = demand_setup(tools, routing)
+            demand = bool(demand_note)
         messages = list(messages)
         maps_id = maps_config(False)["id"]
         notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario.")]
+        if demand_note:
+            notes.append(demand_note)
         if web.get("enabled"):
             notes.append(_t("Tienes acceso a internet con la herramienta web_search. Úsala cuando la pregunta requiera "
                             "información actual o que no conozcas con certeza, y cita las URLs."))
@@ -1190,26 +1312,49 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
                 {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
                 for c in end["tool_calls"]]})
             for c in end["tool_calls"]:
-                route = routing.get(c["name"]) or {}
-                args, problem = check_args(route.get("schema"), c["arguments"])
+                cname, craw, via = c["name"], c["arguments"], None
+                if demand and cname in ("list_tools", "describe_tool"):
+                    a, _p = check_args(_DEMAND_SCHEMA[cname], craw)
+                    text, ok = (demand_list(routing), True) if cname == "list_tools" else demand_describe(routing, a.get("name"))
+                    yield {"type": "tool_start", "id": c["id"], "name": cname, "arguments": a, "map_tool": False,
+                           "server": "kasaii", "tool": cname}
+                    yield {"type": "tool_result", "id": c["id"], "result": text, "ok": ok}
+                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": text[:MAX_TOOL_CHARS]})
+                    continue
+                if demand and cname == "use_tool":
+                    a, _p = check_args(_DEMAND_SCHEMA[cname], craw)
+                    real = demand_resolve(routing, a.get("name"))
+                    if not real:
+                        text = _t("La herramienta {name} no existe. Mira list_tools.", name=a.get("name") or "?")
+                        yield {"type": "tool_start", "id": c["id"], "name": "use_tool", "arguments": a, "map_tool": False,
+                               "server": "kasaii", "tool": "use_tool"}
+                        yield {"type": "tool_result", "id": c["id"], "result": text, "ok": False}
+                        messages.append({"role": "tool", "tool_call_id": c["id"], "content": text})
+                        continue
+                    inner = a.get("arguments")
+                    cname, via = real, "use_tool"
+                    craw = inner if isinstance(inner, dict) else (inner if isinstance(inner, str) and inner.strip() else "{}")
+                route = routing.get(cname) or {}
+                args, problem = check_args(route.get("schema"), craw)
                 is_map = (not problem and bool(route.get("server")) and route["server"]["id"] == maps_id
                           and route["tool"] in MAP_VIEW_TOOLS)
-                yield {"type": "tool_start", "id": c["id"], "name": c["name"], "arguments": args, "map_tool": is_map,
+                yield {"type": "tool_start", "id": c["id"], "name": cname, "arguments": args, "map_tool": is_map,
                        "server": (route.get("server") or {}).get("id") or ("web" if route.get("web") else
                                                                    "kasaii" if route.get("clock") else None),
-                       "tool": route.get("tool") or c["name"]}
+                       "tool": route.get("tool") or cname,
+                       **({"usage": tool_usage(route.get("schema") or {})} if demand and route.get("server") else {})}
                 if not route:
-                    res = _run_tool(None, c["name"], args, web)
+                    res = _run_tool(None, cname, args, web)
                 elif problem:
                     # parámetros mal escritos: no se ejecuta; el modelo recibe la forma correcta (2 intentos)
-                    bad_args[c["name"]] = bad_args.get(c["name"], 0) + 1
-                    res = {"text": args_notice(c["name"], route.get("schema"), problem,
-                                               TOOL_ARG_TRIES - bad_args[c["name"]]), "ok": False, "args_error": True}
-                elif bad_args.get(c["name"], 0) > TOOL_ARG_TRIES:
+                    bad_args[cname] = bad_args.get(cname, 0) + 1
+                    res = {"text": args_notice(cname, route.get("schema"), problem,
+                                               TOOL_ARG_TRIES - bad_args[cname], via=via), "ok": False, "args_error": True}
+                elif bad_args.get(cname, 0) > TOOL_ARG_TRIES:
                     res = {"text": _t("{tool}: ya no se ejecuta en esta respuesta. Contesta al usuario con lo que tengas.",
-                                      tool=c["name"]), "ok": False, "args_error": True}
+                                      tool=cname), "ok": False, "args_error": True}
                 else:
-                    res = _run_tool(route, c["name"], args, web)
+                    res = _run_tool(route, cname, args, web)
                 yield {"type": "tool_result", "id": c["id"], "result": res["text"], "ok": res["ok"],
                        **({"args_error": True} if res.get("args_error") else {})}
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": res["text"][:MAX_TOOL_CHARS]})
@@ -1239,7 +1384,8 @@ def _debate_tools(role, enabled_ids):
     return [i for i in avail if i in want or i.split("-")[-1] in want]
 
 
-def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096, num_ctx=16384, context=None, ids=None):
+def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096, num_ctx=16384, context=None, ids=None,
+                  tool_mode="all", think=None):
     """Debate por turnos: el autor responde (con herramientas), el revisor critica, el autor corrige…
     hasta el veredicto «aprobado» o el número de rondas de la receta. Solo pasan de uno a otro las
     respuestas finales (nunca el razonamiento interno). Con poca RAM los modelos se turnan en memoria."""
@@ -1279,10 +1425,13 @@ def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096,
         if not eng:
             raise RuntimeError(_t("No se pudo arrancar el motor de {r}.", r=role["name"]))
         out = []
-        extra = {"chat_template_kwargs": role["chat_template_kwargs"]} if role.get("chat_template_kwargs") else None
+        extra = dict(think or {})
+        if role.get("chat_template_kwargs"):
+            extra["chat_template_kwargs"] = role["chat_template_kwargs"]
         gen = agent_stream(msgs, tools, use_web, temperature, max_tokens, num_ctx=num_ctx,
-                           url=eng["url"], model=eng["model"], extra=extra, system_extra=role.get("system"),
-                           ids=ids if role_key == "author" else None)     # el revisor no cuenta para la memoria
+                           url=eng["url"], model=eng["model"], extra=extra or None, system_extra=role.get("system"),
+                           ids=ids if role_key == "author" else None,     # el revisor no cuenta para la memoria
+                           tool_mode=tool_mode)
         try:
             for ev in gen:
                 t = ev.get("type")
@@ -1766,6 +1915,23 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
         <input id="ctx" type="number" min="1000" max="10000000" step="1" value="16384" style="width:92px" onchange="ctxChange()"/>
         <button type="button" class="btn" onclick="ctxStep(1)" title="Doblar">×2</button>
         <span class="pill" id="ctx-k">16K</span></div>
+      <div class="cfg-row" title="Límite de lo que piensa el modelo antes de responder. «Según el modelo»: el de su ficha (los modelos ligeros tienen uno), o sin límite.">
+        <span>Pensar</span>
+        <select id="think" onchange="saveCfg()" style="flex:1;min-width:0">
+          <option value="auto">Según el modelo</option>
+          <option value="short">Poco (rápido)</option>
+          <option value="medium">Normal</option>
+          <option value="unlimited">Sin límite (problemas difíciles)</option>
+        </select></div>
+      <div class="cfg-row" title="Bajo demanda: el modelo solo ve una lista corta y pide la herramienta que necesita. Va más rápido y razona mejor con muchos servidores activos.">
+        <span>Herramientas</span>
+        <select id="tool-mode" onchange="saveCfg()" style="flex:1;min-width:0">
+          <option value="demand">Bajo demanda (recomendado)</option>
+          <option value="all">Todas siempre</option>
+        </select></div>
+      <div class="cfg-row" title="Nombre del icono redondo de tus preguntas. Vacío = el de tu cuenta del sistema.">
+        <span>Tu nombre</span>
+        <input id="user-name" maxlength="40" style="flex:1;min-width:0" onchange="saveCfg();userNameChanged()"/></div>
       <div class="cfg-row"><span id="status-text">Listo</span> · <span id="last-stats"></span></div>
       <h4>Idioma</h4>
       <div class="cfg-row"><select id="lang-sel" onchange="setLang(this.value)" aria-label="Idioma de la interfaz" style="flex:1;min-width:0"></select></div>
@@ -1826,7 +1992,7 @@ async function api(path,opts){const r=await fetch(path,opts);const ct=r.headers.
   if(!r.ok)throw new Error(r.statusText);return r}
 async function loadMeta(){
   const m=await api('/api/meta');
-  state.user=m.user||'';if(m.user&&state.messages.length)renderMessages();
+  state.user=m.user||'';if($('user-name'))$('user-name').placeholder=m.user||'';if(m.user&&state.messages.length)renderMessages();
   if(m.lang)renderLang(m.lang);
   document.getElementById('api-url').textContent=m.engine_url;
   document.getElementById('ia-dir').textContent=m.ia_dir;
@@ -1935,8 +2101,12 @@ window.addEventListener('message',e=>{
 const $=id=>document.getElementById(id),val=id=>$(id).value;
 function ja(s){return esc(JSON.stringify(String(s??'')))}   // literal JS seguro dentro de atributos HTML
 const LS_KEY='kasaii-webui-cfg';
-function saveCfg(){try{localStorage.setItem(LS_KEY,JSON.stringify({engine:val('web-engine'),n:val('web-n'),temp:val('temp'),ctx:val('ctx')}))}catch(e){}}
-function loadCfg(){try{const c=JSON.parse(localStorage.getItem(LS_KEY)||localStorage.getItem('maple-webui-cfg')||'{}');if(c.engine!=null)$('web-engine').value=c.engine;if(c.n)$('web-n').value=c.n;if(c.temp!=null&&c.temp!=='')$('temp').value=c.temp;if(c.ctx)$('ctx').value=c.ctx}catch(e){}ctxShow();updateWebHint()}
+function saveCfg(){try{localStorage.setItem(LS_KEY,JSON.stringify({engine:val('web-engine'),n:val('web-n'),temp:val('temp'),ctx:val('ctx'),
+  think:val('think'),tools:val('tool-mode'),user:val('user-name').trim()}))}catch(e){}}
+function loadCfg(){try{const c=JSON.parse(localStorage.getItem(LS_KEY)||localStorage.getItem('maple-webui-cfg')||'{}');if(c.engine!=null)$('web-engine').value=c.engine;if(c.n)$('web-n').value=c.n;if(c.temp!=null&&c.temp!=='')$('temp').value=c.temp;if(c.ctx)$('ctx').value=c.ctx;
+  if(c.think)$('think').value=c.think;if(c.tools)$('tool-mode').value=c.tools;if(c.user)$('user-name').value=c.user}catch(e){}ctxShow();updateWebHint()}
+function userNameChanged(){if(state.messages.length)renderMessages()}
+function chatOpts(){return {think:val('think')||'auto',tool_mode:val('tool-mode')||'demand'}}
 function updateWebHint(){$('web-hint').textContent=$('web-toggle').checked?(val('web-engine').trim()||'duckduckgo')+' · '+tn(parseInt(val('web-n'))||3,'{n} resultado','{n} resultados'):tr('desactivado')}
 async function copyText(t){
   try{await navigator.clipboard.writeText(t);return true}catch(e){
@@ -1969,7 +2139,7 @@ function paintAssistant(d,m){
   const wait=waitingFirst(m),mb=d.classList.contains('msg')?d:d.querySelector('.msg');if(mb)mb.classList.toggle('waiting',wait);
   if(wait&&!m._t0)m._t0=Date.now();
   d.querySelector('.answer').innerHTML=(m.wake&&!m.content)?'<p class="k-wake"><span class="k-spin" aria-hidden="true"></span>'+esc(m.wake)+'</p>':
-    wait?'<p class="k-wait">'+esc(tr('Leyendo tu pregunta y las herramientas…'))+' <span class="k-secs">'+Math.round((Date.now()-m._t0)/1000)+' s</span></p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
+    wait?'<p class="k-wait">'+esc(tr('Leyendo tu pregunta y las herramientas…'))+' <span class="k-secs">'+(m._pp!=null&&m._pp<100?m._pp+' % · ':'')+Math.round((Date.now()-m._t0)/1000)+' s</span></p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
   d.querySelector('.slot-err').innerHTML=m.error?'<span class="err">'+esc(m.error)+'</span>':'';
   const vs=d.querySelector('.vslot');if(vs)vs.innerHTML=m.verdict?(m.verdict==='approved'?'<span class="vbadge ok">'+tr('✔ APROBADO')+'</span>':'<span class="vbadge ch">'+tr('✎ CAMBIOS')+'</span>'):'';
   const se=d.querySelector('.slot-end');if(se)se.innerHTML=m.debateEnd?'<div class="dbt-end">'+(m.debateEnd.approved?tr('✔ El revisor aprueba la respuesta (ronda {n}).',{n:m.debateEnd.rounds}):tr('Sin acuerdo tras {n} rondas: la última respuesta del autor queda con los cambios pendientes que señala el revisor.',{n:m.debateEnd.rounds}))+'</div>':'';
@@ -1985,10 +2155,13 @@ function agentEl(m,i){   // burbuja del debate: el autor a un lado, el revisor a
 /* Iconos redondos: KASAII a la izquierda de sus respuestas (late mientras trabaja) y el usuario a la derecha de sus
    preguntas, con las iniciales del nombre de su cuenta ($USER) y un color fijo sacado del nombre */
 const KAV='<img class="av" src="/favicon.svg" alt="" aria-hidden="true"/>';
-function userAv(){const u=state.user||'';if(!u)return '';
+function userAv(){const u=(($('user-name')||{}).value||'').trim()||state.user||'';if(!u)return '';
   const ini=(u.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').length>1?u.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ').slice(0,2).map(w=>w[0]).join(''):u.replace(/[^\p{L}\p{N}]/gu,'').slice(0,2))||'?';
   let h=0;for(const c of u)h=(h*31+c.codePointAt(0))%360;
   return `<span class="av u" style="background:hsl(${h},50%,42%)" title="${esc(u)}" aria-hidden="true">${esc(ini.toUpperCase())}</span>`}
+function progressPct(ev){   // llama-server: total, cache (ya leído antes) y processed; % de lo que había que leer
+  const tot=+ev.total||0,c=+ev.cache||0,p=+ev.processed||0;if(tot<=0)return null;
+  const pct=tot>c?(Math.max(0,p-c)/(tot-c)):(p/tot);return Math.max(0,Math.min(100,Math.round(pct*100)))}
 function waitingFirst(m){return m&&m._live&&!m.content&&!(m.thinking||'').trim()&&!(m.tool_trace||[]).length&&!m.wake&&!m.error}
 function msgEl(m,i){
   if(m.agent)return agentEl(m,i);
@@ -2053,7 +2226,13 @@ function toolsNote(){
     const ok=t.ok!==undefined?t.ok:!TOOL_FAIL.test(String(t.result||''));
     const why=ok?'':' — '+String(t.result||'').replace(/\s+/g,' ').slice(0,90);
     return `- ${t.tool} ${a} → ${ok?tr('bien'):tr('error')}${why}`});
-  last.tools_note=lines.length?'['+tr('KASAII · herramientas usadas antes en este chat:')+'\n'+lines.join('\n')+']':''}
+  // herramientas bajo demanda ya usadas en este chat: su forma corta, para llamarlas directamente con use_tool
+  const sig=new Map();for(const t of calls)if(t.usage&&!sig.has(t.tool))sig.set(t.tool,t.usage);
+  const sl=[...sig].slice(-8).map(([n,u])=>`- use_tool(name="${n}", arguments=${u})`);
+  const parts=[];
+  if(lines.length)parts.push(tr('KASAII · herramientas usadas antes en este chat:')+'\n'+lines.join('\n'));
+  if(sl.length)parts.push(tr('Herramientas ya presentadas en este chat (puedes llamarlas directamente):')+'\n'+sl.join('\n'));
+  last.tools_note=parts.length?'['+parts.join('\n')+']':''}
 async function runChat(){
   state.busy=true;document.body.classList.add('busy');setSendMode(true);
   ensureChatId();toolsNote();
@@ -2072,7 +2251,8 @@ async function runChat(){
     case 'round':if(ev.n>0){if(m.content)m.content+='\n\n';if(m.thinking)m.thinking+='\n\n'}break;
     case 'thinking':tick();m.thinking+=ev.text;break;
     case 'content':tick();m.content+=ev.text;break;
-    case 'tool_start':m.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null,server:ev.server,tname:ev.tool});if(ev.map_tool&&!mapOpened){mapOpened=true;toggleMapPane(true)}break;
+    case 'tool_start':m.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null,server:ev.server,tname:ev.tool,...(ev.usage?{usage:ev.usage}:{})});if(ev.map_tool&&!mapOpened){mapOpened=true;toggleMapPane(true)}break;
+    case 'progress':m._pp=progressPct(ev);break;
     case 'tool_result':{const t=m.tool_trace.find(x=>x.id===ev.id);if(t){t.result=ev.result;t.ok=ev.ok!==false;if(ev.args_error)t.args_error=true}break}
     case 'stats':{const s=ev.stats;m.stats=s;m._live=false;
       $('stats-live').textContent=`${s.tokens_per_second??'—'} t/s · ${s.completion_tokens??'—'} tok · ${s.elapsed_s??'—'}s`;
@@ -2087,7 +2267,7 @@ async function runChat(){
     const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
       body:JSON.stringify({messages:hist,num_ctx:ctxValue(),chat_id:state.chatId,turn_id:turnId,
         enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),
-        temperature:Number.isNaN(tv)?0.6:tv,
+        temperature:Number.isNaN(tv)?0.6:tv,...chatOpts(),
         web:{enabled:$('web-toggle').checked,engine:val('web-engine').trim(),n:parseInt(val('web-n'))||3}})});
     if(!res.ok){const d=await res.json().catch(()=>({}));throw new Error(d.error||res.statusText)}
     const rd=res.body.getReader(),dec=new TextDecoder();let buf='';
@@ -2920,7 +3100,8 @@ async function runDebate(){
       case 'round':if(ev.n>0){if(cur.content)cur.content+='\n\n';if(cur.thinking)cur.thinking+='\n\n'}break;
       case 'thinking':cur.wake=null;cur.thinking+=ev.text;break;
       case 'content':cur.wake=null;cur.content+=ev.text;break;
-      case 'tool_start':cur.wake=null;cur.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null,server:ev.server,tname:ev.tool});break;
+      case 'tool_start':cur.wake=null;cur.tool_trace.push({id:ev.id,tool:ev.name,arguments:ev.arguments,result:null,server:ev.server,tname:ev.tool,...(ev.usage?{usage:ev.usage}:{})});break;
+      case 'progress':cur._pp=progressPct(ev);break;
       case 'tool_result':{const t=cur.tool_trace.find(x=>x.id===ev.id);if(t){t.result=ev.result;t.ok=ev.ok!==false;if(ev.args_error)t.args_error=true}break}
       case 'stats':cur.stats=ev.stats;break;
       case 'notice':cur.notice=ev.text;break;
@@ -2931,7 +3112,7 @@ async function runDebate(){
     const tv=parseFloat(val('temp'));
     const res=await fetch('/api/debate',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,
       body:JSON.stringify({messages:hist,num_ctx:ctxValue(),recipe:val('dbt-recipe'),chat_id:state.chatId,turn_id:turnId,
-        enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),temperature:Number.isNaN(tv)?0.6:tv,
+        enabled_mcp:Object.entries(state.enabled).filter(([,v])=>v).map(([k])=>k),temperature:Number.isNaN(tv)?0.6:tv,...chatOpts(),
         web:{enabled:$('web-toggle').checked,engine:val('web-engine').trim(),n:parseInt(val('web-n'))||3}})});
     if(!res.ok){const d=await res.json().catch(()=>({}));throw new Error(d.error||res.statusText)}
     const rd=res.body.getReader(),dec=new TextDecoder();let buf='';
@@ -3283,6 +3464,8 @@ class Handler(BaseHTTPRequestHandler):
         ids = {k: str(payload[k]) for k in ("chat_id", "turn_id")      # identifican el chat y el turno
                if isinstance(payload.get(k), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", payload[k])}
         web = payload.get("web") if isinstance(payload.get("web"), dict) else {}
+        tool_mode = "demand" if payload.get("tool_mode") == "demand" else "all"
+        think = think_extra(payload.get("think"))
         try:
             t = payload.get("temperature")
             temperature = 0.6 if t is None else float(t)
@@ -3311,9 +3494,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not task:
                     self._emit({"type": "error", "message": "task required"}); self._emit({"type": "done"}); return
                 gen = debate_stream(task, str(payload.get("recipe") or "autor-revisor"), enabled, web, temperature,
-                                    max_tokens, num_ctx=num_ctx, context=clean[:-1][-6:], ids=ids)
+                                    max_tokens, num_ctx=num_ctx, context=clean[:-1][-6:], ids=ids,
+                                    tool_mode=tool_mode, think=think)
             else:
-                gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx, ids=ids)
+                gen = agent_stream(clean, enabled, web, temperature, max_tokens, num_ctx=num_ctx, ids=ids,
+                                   tool_mode=tool_mode, extra=think)
             try:
                 for ev in gen:
                     self._emit(ev)

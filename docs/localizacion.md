@@ -89,8 +89,8 @@ Lo que debería traducir cada servidor:
 
 ```json
 {
-  "display_name": {"es": "Biblioteca", "en": "Library", "fr": "Bibliothèque", "it": "Biblioteca"},
-  "description": {"es": "Busca en tus documentos", "en": "Search your documents", "fr": "Cherche dans vos documents", "it": "Cerca nei tuoi documenti"}
+  "display_name": {"es": "Biblioteca", "en": "Library", "fr": "Bibliothèque", "it": "Biblioteca", "de": "Bibliothek"},
+  "description": {"es": "Busca en tus documentos", "en": "Search your documents", "fr": "Cherche dans vos documents", "it": "Cerca nei tuoi documenti", "de": "Durchsucht deine Dokumente"}
 }
 ```
 
@@ -102,7 +102,7 @@ Ejemplo mínimo en Python para un servidor:
 ```python
 import os
 LANG = os.environ.get("KASAII_LANG", "en")          # al arrancar
-MENSAJES = {"es": "Índice listo", "en": "Index ready", "fr": "Index prêt", "it": "Indice pronto"}
+MENSAJES = {"es": "Índice listo", "en": "Index ready", "fr": "Index prêt", "it": "Indice pronto", "de": "Index bereit"}
 
 def idioma(request_headers) -> str:                    # en cada llamada, si se quiere seguir el cambio al momento
     return (request_headers.get("X-Kasaii-Lang") or LANG)[:2]

@@ -254,7 +254,8 @@ def _wizard(paths: Paths, cfg: dict, ref, engine_ready: bool, active_id: str) ->
     for r in models.list_models(cfg, paths):
         if r.kind == "maple" and not r.id.endswith("_f16"):
             pass
-        elif r.kind == "catalog" and _TERNARY_QUANT.search(str(r.meta.get("quant") or "")):
+        elif (r.kind == "catalog" and _TERNARY_QUANT.search(str(r.meta.get("quant") or ""))
+              and not r.meta.get("experimental")):   # los experimentales (Nemotron, Maple Pro) solo en la Tienda
             pass
         elif r.kind == "custom" and r.present:   # un .gguf propio que ya está (importado)
             pass

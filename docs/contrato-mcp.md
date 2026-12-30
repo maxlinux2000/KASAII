@@ -22,8 +22,8 @@ Los servidores MCP se siguen desarrollando e instalando por separado: KASAII no 
 - [ ] Toda su configuración (token, rutas, opciones) está en ficheros de su carpeta, no en variables de una unidad systemd.
 - [ ] El instalador **no** crea servicio por defecto (`--service` como opción) y desactiva los que crearon versiones anteriores.
 - [ ] Funciona en Linux, macOS y Windows (ver «Multiplataforma»).
-- [ ] Todo lo que ve el usuario está en español, inglés, francés e italiano (ver «Reglas de los cuatro idiomas»).
-- [ ] Tiene README en los cuatro idiomas, enlazados entre sí con la barra de banderas.
+- [ ] Todo lo que ve el usuario está en español, inglés, francés, italiano y alemán (ver «Reglas de los cinco idiomas»).
+- [ ] Tiene README en los cinco idiomas, enlazados entre sí con la barra de banderas.
 - [ ] Se publica con licencia GPL-3.0-or-later, con su fichero `LICENSE`.
 - [ ] Los modelos y ficheros grandes se declaran en `downloads` de `kasaii.json` (con `size` y `sha256`) y no los descarga el instalador cuando lo lanza KASAII.
 
@@ -331,7 +331,7 @@ Algunos servidores necesitan un paso que se hace una sola vez, con una interfaz 
 instalado y en marcha. Para que la tienda y el asistente lo sepan antes, la ficha lo declara:
 
 ```json
-"setup": {"needed": true, "summary": {"es": "Elegir idioma y descargar (de 1 a 100 GB)", "en": "…", "fr": "…", "it": "…"}}
+"setup": {"needed": true, "summary": {"es": "Elegir idioma y descargar (de 1 a 100 GB)", "en": "…", "fr": "…", "it": "…", "de": "…"}}
 ```
 
 | Valor | Qué hace KASAII |
@@ -354,7 +354,8 @@ dicen antes qué se va a descargar y cuánto ocupa.
 "downloads": [{
   "id": "bge-m3",
   "label": {"es": "Modelo de búsqueda semántica (bge-m3)", "en": "Semantic search model (bge-m3)",
-            "fr": "Modèle de recherche sémantique (bge-m3)", "it": "Modello di ricerca semantica (bge-m3)"},
+            "fr": "Modèle de recherche sémantique (bge-m3)", "it": "Modello di ricerca semantica (bge-m3)",
+            "de": "Semantisches Suchmodell (bge-m3)"},
   "urls": ["https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q8_0.gguf"],
   "size": 634553856,
   "sha256": "<64 caracteres hexadecimales>",
@@ -395,7 +396,7 @@ Una carpeta nueva en `IA_DIR/MCP/` (instalada desde el catálogo o a mano) se ar
 
 ## Idioma
 
-KASAII funciona en español, inglés, francés e italiano. El usuario lo elige en ⚙️ Configuración → Idioma; con «Automático» se usa el idioma del sistema, y si no es uno de los cuatro (alemán, sueco…), inglés. Cada servidor debe usar el mismo idioma que KASAII. Lo recibe así:
+KASAII funciona en español, inglés, francés, italiano y alemán. El usuario lo elige en ⚙️ Configuración → Idioma; con «Automático» se usa el idioma del sistema, y si no es uno de los cinco (sueco, portugués…), inglés. Cada servidor debe usar el mismo idioma que KASAII. Lo recibe así:
 
 | Momento | Cómo llega | Valor |
 | --- | --- | --- |
@@ -409,7 +410,7 @@ Al cambiar de idioma, KASAII reinicia los servidores que arrancó, así que `KAS
 - [ ] El **instalador** muestra sus mensajes en `KASAII_LANG` (y, si no está, en inglés).
 - [ ] La **interfaz web** y la **configuración inicial** (`setup_url`) leen `?lang=` y atienden `kasaii:lang`.
 - [ ] Los textos que las **herramientas** devuelven al usuario (errores, avisos) salen en `KASAII_LANG` o en el idioma de la cabecera. Las descripciones de herramientas que lee el modelo pueden quedarse en un solo idioma.
-- [ ] `display_name` y `description` de `mcp.json` aceptan texto o una tabla por idioma: `{"es": "Biblioteca", "en": "Library", "fr": "Bibliothèque", "it": "Biblioteca"}`. Si falta el idioma activo se usa el inglés, y luego el español. Igual en las fichas del catálogo (`name`, `description`, `size`, `system_deps`).
+- [ ] `display_name` y `description` de `mcp.json` aceptan texto o una tabla por idioma: `{"es": "Biblioteca", "en": "Library", "fr": "Bibliothèque", "it": "Biblioteca", "de": "Bibliothek"}`. Si falta el idioma activo se usa el inglés, y luego el español. Igual en las fichas del catálogo (`name`, `description`, `size`, `system_deps`).
 
 ```python
 import os
@@ -421,15 +422,17 @@ def idioma(headers) -> str:                        # en cada llamada, para segui
 
 Los detalles están en `docs/localizacion.md` del repositorio de KASAII.
 
-### Reglas de los cuatro idiomas
+### Reglas de los cinco idiomas
 
-Los cuatro idiomas son obligatorios en todo lo que ve el usuario: español (`es`), inglés (`en`), francés (`fr`) e italiano (`it`). El texto de partida es el español y los otros tres son traducciones completas, no resúmenes.
+Los cinco idiomas son obligatorios en todo lo que ve el usuario: español (`es`), inglés (`en`), francés (`fr`), italiano (`it`) y alemán (`de`). El texto de partida es el español y los otros cuatro son traducciones completas, no resúmenes.
 
-- [ ] Todo texto visible sale en los cuatro idiomas: interfaz web propia, página de configuración (`setup_url`), mensajes de las herramientas, `mcp.json`, `kasaii.json` y avisos del instalador.
+**Alemán desde KASAII 2.7.3 (diciembre de 2026).** Los servidores publicados antes con cuatro idiomas siguen funcionando: con KASAII en alemán, lo que les falte sale en inglés (la regla de siempre). Cada servidor añade el alemán en su próxima versión: traducciones, `kasaii.json`, `mcp.json`, instalador y `README.de.md`.
+
+- [ ] Todo texto visible sale en los cinco idiomas: interfaz web propia, página de configuración (`setup_url`), mensajes de las herramientas, `mcp.json`, `kasaii.json` y avisos del instalador.
 - [ ] Idioma activo: `KASAII_LANG` al arrancar o instalar, `X-Kasaii-Lang` o `Accept-Language` en cada llamada, `?lang=` y el mensaje `kasaii:lang` en la interfaz incrustada.
-- [ ] Un idioma que no es uno de los cuatro se trata como inglés. Si falta una traducción concreta, se usa el inglés y, si tampoco está, el español. Nunca se muestra una clave vacía ni el identificador interno.
-- [ ] Las traducciones van en ficheros aparte por idioma (por ejemplo `i18n/en.json`, `fr.json`, `it.json`, con el texto español como clave), no repartidas por el código.
-- [ ] Los números, fechas y unidades siguen el idioma (coma decimal en `es`, `fr` e `it`; punto en `en`).
+- [ ] Un idioma que no es uno de los cinco se trata como inglés. Si falta una traducción concreta, se usa el inglés y, si tampoco está, el español. Nunca se muestra una clave vacía ni el identificador interno.
+- [ ] Las traducciones van en ficheros aparte por idioma (por ejemplo `i18n/en.json`, `fr.json`, `it.json`, `de.json`, con el texto español como clave), no repartidas por el código.
+- [ ] Los números, fechas y unidades siguen el idioma (coma decimal en `es`, `fr`, `it` y `de`; punto en `en`).
 - [ ] Un mismo término se traduce siempre igual (por ejemplo «servidor MCP», «configuración inicial») y coincide con el que usa KASAII.
 - [ ] Una comprobación automática (en el CI o en un script) falla si a algún idioma le falta una clave o le sobra una.
 - [ ] Los nombres propios no se traducen: KASAII, Wikipedia, Maple, nombres de programas y de modelos.
@@ -454,9 +457,9 @@ Cada servidor funciona en Linux, macOS y Windows, en procesadores x64 y ARM64 (A
 - [ ] `requirements.os` de `kasaii.json` dice en qué sistemas funciona; una limitación de un sistema va en su ficha (`requirements`) y en su configuración.
 - [ ] Se prueba en los tres sistemas antes de publicar una versión (lo ideal, con un flujo de GitHub Actions en `ubuntu`, `macos` y `windows`).
 
-## README en cuatro idiomas
+## README en cinco idiomas
 
-Cada repositorio tiene su README en los cuatro idiomas, enlazados entre sí:
+Cada repositorio tiene su README en los cinco idiomas, enlazados entre sí:
 
 | Fichero | Idioma |
 | --- | --- |
@@ -464,10 +467,11 @@ Cada repositorio tiene su README en los cuatro idiomas, enlazados entre sí:
 | `README.en.md` | inglés |
 | `README.fr.md` | francés |
 | `README.it.md` | italiano |
+| `README.de.md` | alemán |
 
-- [ ] La primera línea de los cuatro es la misma barra de banderas con enlaces a los otros: `🇪🇸 [Español](README.md) · 🇬🇧 [English](README.en.md) · 🇫🇷 [Français](README.fr.md) · 🇮🇹 [Italiano](README.it.md)`.
-- [ ] Los cuatro tienen las mismas secciones en el mismo orden: qué hace, capturas, instalación desde la tienda de KASAII, instalación a mano en los tres sistemas, configuración inicial, herramientas, requisitos, licencia.
-- [ ] Un cambio en uno se hace en los cuatro en el mismo commit.
+- [ ] La primera línea de los cinco es la misma barra de banderas con enlaces a los otros: `🇪🇸 [Español](README.md) · 🇬🇧 [English](README.en.md) · 🇫🇷 [Français](README.fr.md) · 🇮🇹 [Italiano](README.it.md) · 🇩🇪 [Deutsch](README.de.md)`.
+- [ ] Los cinco tienen las mismas secciones en el mismo orden: qué hace, capturas, instalación desde la tienda de KASAII, instalación a mano en los tres sistemas, configuración inicial, herramientas, requisitos, licencia.
+- [ ] Un cambio en uno se hace en los cinco en el mismo commit.
 - [ ] Las órdenes de instalación aparecen para Linux, macOS y Windows.
 - [ ] Documentación más larga en `docs/` puede ir solo en español, y el README lo indica junto al enlace («en español»).
 
@@ -478,7 +482,7 @@ Los servidores MCP de KASAII se publican con la licencia **GPL-3.0-or-later** (G
 - [ ] Fichero `LICENSE` en la raíz con el texto completo de la GPL 3.0 (el de gnu.org, sin cambios).
 - [ ] `"license": "GPL-3.0-or-later"` en `kasaii.json` (identificador SPDX).
 - [ ] Cada fichero de código empieza con `SPDX-License-Identifier: GPL-3.0-or-later` y una línea de copyright con el año y el autor.
-- [ ] Sección «Licencia» al final de los cuatro README.
+- [ ] Sección «Licencia» al final de los cinco README.
 - [ ] Lo que se incluye de otros (binarios, librerías, iconos, datos) tiene licencia compatible con la GPL 3.0 y se lista en `THIRD_PARTY.md` con su licencia y su origen; los datos que se descargan durante la configuración (mapas, Wikipedia) dicen su licencia en la página de configuración.
 - [ ] Nada se incluye si su licencia no permite redistribuirlo; eso se descarga desde su web oficial durante la configuración.
 
@@ -530,7 +534,7 @@ KASAII lee el `kasaii.json` de esa versión (`ref`) antes de instalar, y guarda 
 | Clave | Obligatoria | Qué es |
 | --- | --- | --- |
 | `schema`, `id`, `version` | sí | `id` igual que en el catálogo y que no cambie nunca; `version` igual que la etiqueta (`v1.0.0` → `1.0.0`) |
-| `name`, `summary` | sí | nombre y una línea (máx. 80 caracteres), en los cuatro idiomas si es posible |
+| `name`, `summary` | sí | nombre y una línea (máx. 80 caracteres), en los cinco idiomas si es posible |
 | `description` |  | texto largo, markdown sencillo (párrafos, listas, negrita, enlaces) |
 | `emoji`, `icon` | `emoji` sí | `icon`: SVG, o PNG cuadrado de 256 px con fondo transparente; el emoji es el respaldo sin conexión |
 | `screenshots` |  | hasta 5 PNG o JPG, horizontales (16:10), máx. 1600 px de ancho y 500 KB cada una |

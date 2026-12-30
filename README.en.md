@@ -218,6 +218,11 @@ Chat features:
 - **Context** ½ / ×2 (4K…256K) or any number · **light/dark theme** · editable `style.css`.
 - The **`get_datetime`** tool (built into KASAII, always available) gives the model the date and time when it needs
   them (for "today", "tomorrow" or to compare dates from tools).
+- **On-demand tools** (⚙️ → Tools, the default): the model only sees `list_tools`, `describe_tool` and `use_tool`
+  plus one line with the active servers, and asks for the tool it needs. The list never changes, so the engine does
+  not re-read the conversation, and small models are faster and reason better. "Always all" is the previous mode.
+- **Thinking** (⚙️): per-question reasoning limit (per model · little · normal · no limit). Lightweight models bring
+  their own in their catalog sheet.
 
 **It follows the engine by itself:** the API URL and model name are read from `kasaii_config.json` on every
 request. If you change the engine port or the active model (Maple or another ternary model), the WebUI doesn't need
