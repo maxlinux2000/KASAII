@@ -1,6 +1,24 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.x (hasta 2.7.4)
+## Hecho en 2.7.x (hasta 2.7.5)
+- **Herramientas bajo demanda, nombres:** Maple Pro llamó a `describe_tool(name="Wikipedia")` (el servidor) y se rindió
+  con «no existe». Ahora la nota de sistema da los nombres exactos de las herramientas de cada servidor;
+  `describe_tool` con un nombre de servidor describe todas sus herramientas; `use_tool` con un servidor de una sola
+  herramienta la usa; los nombres se aceptan sin tildes, mayúsculas ni espacios, y un nombre que no existe recibe la
+  lista de nombres válidos (sin otra vuelta por `list_tools`).
+  Segunda prueba: inventó `wikipedia__search_places` y la lista de nombres válidos (cortada en 40) no llegaba a
+  Wikipedia. Ahora: un nombre con prefijo de servidor recibe las herramientas de ese servidor con su `use_tool(…)`
+  listo; si no, las 5 más parecidas; y si la pregunta nombra un servidor («busca en la Wikipedia», «el mapa»), su
+  forma de uso va al final de ese mensaje, así el modelo no tiene que adivinar nada.
+  Tercera prueba (ya lee el artículo): rellenó `path` con «wikipedia__get_article», buscó en español en una Wikipedia
+  inglesa y se quedó sin respuesta (pensó hasta agotar los 4096 tokens). Ahora: la pista solo enseña los parámetros
+  obligatorios (los opcionales por su nombre) y la descripción larga, con «escribe en inglés»; KASAII quita los
+  opcionales de relleno (nombres de herramientas, marcadores copiados); y el razonamiento tiene siempre un tope de
+  max_tokens − 1024, para que quede sitio para contestar.
+  Cuarta prueba (Wikipedia en español): metió los parámetros dos veces (`arguments={"arguments": {…}}`); KASAII
+  ahora los desenvuelve. Para mcp-wikipedia: `get_article("julio césar")` devolvió «Julio César Rodríguez» y no el
+  artículo «Julio César» (los títulos de Wikipedia no distinguen la mayúscula inicial: probar «Julio césar» y
+  «Julio César» antes de buscar).
 - **Catálogo 30-12, todos los servidores con alemán:** calculator v1.2.0, rag v0.20.1, maps v1.4.3, office v1.1.0,
   youtube-transcript v1.4.0, rss v1.2.0, meteo v0.4.0 (avisos de Europa con MeteoAlarm; ahora con configuración inicial
   para elegir qué vigilar), web-mirror v0.3.0. Nombre, descripción e instalación copiados de cada `kasaii.json` (5

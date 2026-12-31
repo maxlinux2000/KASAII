@@ -14,7 +14,9 @@ import contextlib
 import datetime
 import json
 import os
+import difflib
 import re
+import unicodedata
 import socket
 import threading
 import time
@@ -909,6 +911,18 @@ THINK_MESSAGE = ("Thinking budget reached. Stop planning now and write the final
                  "following every constraint of the request.")
 
 
+def think_cap(extra, max_tokens: int) -> dict:
+    """El razonamiento nunca se come toda la respuesta: deja al menos 1024 tokens para contestar.
+    Sin tope, un modelo que piensa mucho llega a max_tokens pensando y no contesta nada."""
+    cap = max(512, int(max_tokens) - 1024)
+    extra = dict(extra or {})
+    n = extra.get("reasoning_budget_tokens")
+    if n is None or n < 0 or n > cap:
+        extra["reasoning_budget_tokens"] = cap
+        extra.setdefault("reasoning_budget_message", THINK_MESSAGE)
+    return extra
+
+
 def think_extra(v) -> dict | None:
     n = THINK_BUDGETS.get(str(v or ""))
     if n is None:
@@ -1063,7 +1077,7 @@ DEMAND_TOOLS = [
         "description": "Returns how to call one or more extra tools: what they do, their parameters and an example. "
                        "Call it before using a tool for the first time.",
         "parameters": {"type": "object", "properties": {
-            "name": {"type": "string", "description": "Tool name (or several, separated by commas)"}},
+            "name": {"type": "string", "description": "Exact tool name as listed in your instructions (or several, separated by commas). A server name also works: you get all its tools"}},
             "required": ["name"]}}},
     {"type": "function", "function": {
         "name": "use_tool",
@@ -1094,11 +1108,16 @@ def demand_setup(tools: list, routing: dict) -> tuple[list, str]:
     if not srv:
         return tools, ""
     base = [x for x in tools if x["function"]["name"] in ("get_datetime", "web_search")]
-    lines = [f'{s.get("display_name") or s["id"]} ({_first_sentence(s.get("description") or "", 70) or n})'
-             for s, n in srv.values()]
-    return base + DEMAND_TOOLS, _t("Tienes más herramientas bajo demanda, de estos servidores: {l}. Para usar una: "
-                                   "describe_tool(name) te da sus parámetros y use_tool(name, arguments) la ejecuta; "
-                                   "list_tools las lista todas. Úsalas solo si la pregunta lo necesita.",
+    lines = []
+    for s, n in srv.values():
+        names = [k for k, r in routing.items() if r.get("server") is s]
+        more = f", … (+{len(names) - 8})" if len(names) > 8 else ""
+        lines.append(f'{s.get("display_name") or s["id"]} ({_first_sentence(s.get("description") or "", 70) or n}): '
+                     + ", ".join(names[:8]) + more)
+    return base + DEMAND_TOOLS, _t("Tienes más herramientas bajo demanda. Servidor (para qué sirve): nombres de sus "
+                                   "herramientas → {l}. Usa siempre el nombre exacto de una herramienta, no el del "
+                                   "servidor: describe_tool(name) te da sus parámetros y use_tool(name, arguments) "
+                                   "la ejecuta. Úsalas solo si la pregunta lo necesita.",
                                    l="; ".join(lines))
 
 
@@ -1115,28 +1134,105 @@ def demand_list(routing: dict) -> str:
     return "\n".join(out) or _t("No hay herramientas adicionales activas.")
 
 
+def _norm(s) -> str:
+    """«Wikipédia Search» → «wikipediasearch»: sin tildes, mayúsculas, espacios ni signos."""
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
 def demand_resolve(routing: dict, name) -> str | None:
-    """Nombre real de una herramienta de servidor: exacto, sin el prefijo del servidor o sin mayúsculas."""
+    """Nombre real de una herramienta de servidor: exacto, sin el prefijo del servidor, sin mayúsculas ni tildes."""
     name = str(name or "").strip().strip("`\"'")
     if not name:
         return None
     if name in routing and routing[name].get("server"):
         return name
-    low = name.lower()
+    low, n = name.lower(), _norm(name)
     hits = [k for k, r in routing.items() if r.get("server") and (k.lower() == low or r["tool"].lower() == low
                                                                     or k.lower().endswith("__" + low))]
+    if not hits and n:
+        hits = [k for k, r in routing.items() if r.get("server") and n in (_norm(k), _norm(r["tool"]))]
     return hits[0] if len(hits) == 1 else None
+
+
+def demand_server_tools(routing: dict, name) -> list[str]:
+    """Si «name» es el nombre de un servidor (id o nombre visible), sus herramientas; si no, []."""
+    n = _norm(name)
+    if not n:
+        return []
+    return [k for k, r in routing.items() if r.get("server")
+            and n in (_norm(r["server"].get("id")), _norm(r["server"].get("display_name")))]
+
+
+def demand_usage(routing: dict, real: str, long: bool = False) -> str:
+    """Forma corta para las pistas: solo los parámetros obligatorios (los opcionales se nombran aparte: un modelo
+    pequeño los rellena todos, con lo que sea). long: descripción más larga (avisos como «escribe en inglés»)."""
+    r = routing[real]
+    sch = r.get("schema") or {}
+    props = sch.get("properties") if isinstance(sch.get("properties"), dict) else {}
+    req = [k for k in (sch.get("required") or []) if k in props]
+    opt = [k for k in props if k not in req]
+    u = tool_usage({"type": "object", "properties": {k: props[k] for k in req}, "required": req})
+    desc = re.sub(r"\s+", " ", r.get("desc") or r["tool"]).strip()
+    desc = (desc[:400].rstrip() + ("…" if len(desc) > 400 else "")) if long else _first_sentence(desc, 140)
+    more = " (" + _t("opcionales: {l}", l=", ".join(opt)) + ")" if opt else ""
+    return f'- use_tool(name="{real}", arguments={u}){more}: {desc}'
+
+
+def demand_unknown(routing: dict, name) -> str:
+    """Mensaje para un nombre que no es de ninguna herramienta. Si empieza por el nombre de un servidor
+    («wikipedia__search…»), las herramientas de ese servidor con su forma de uso; si no, las más parecidas."""
+    name = str(name or "?").strip()
+    group = demand_server_tools(routing, name.split("__")[0]) if "__" in name else []
+    if group:
+        return _t("{name} no existe. Las herramientas de ese servidor son:", name=name) + "\n" + \
+            "\n".join(demand_usage(routing, k) for k in group[:8])
+    names = [k for k, r in routing.items() if r.get("server")]
+    near = difflib.get_close_matches(name.lower(), [k.lower() for k in names], n=5, cutoff=0.4)
+    near = [k for k in names if k.lower() in near]
+    if near:
+        return _t("{name} no existe. Las más parecidas:", name=name) + "\n" + "\n".join(demand_usage(routing, k) for k in near)
+    servers = list(dict.fromkeys((r["server"].get("display_name") or r["server"]["id"]) for r in routing.values() if r.get("server")))
+    return _t("{name} no existe. Pide describe_tool con el nombre de un servidor ({l}) para ver sus herramientas.",
+              name=name, l=", ".join(servers))
+
+
+def demand_hint(routing: dict, text: str) -> str:
+    """Si la pregunta nombra un servidor («busca en la Wikipedia…»), su forma de uso va con ella: el modelo
+    no tiene que adivinar nombres ni pedir describe_tool. Va al final del último mensaje (no rompe la caché)."""
+    words = set(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()))
+    out, seen = [], set()
+    for k, r in routing.items():
+        s = r.get("server")
+        if not s or s["id"] in seen:
+            continue
+        keys = {_norm(s.get("id")), _norm(s.get("display_name"))} - {""}
+        keys |= {k[:-1] for k in keys if k.endswith("s") and len(k) > 4}
+        if keys & (words | {w[:-1] for w in words if w.endswith("s") and len(w) > 4}):
+            seen.add(s["id"])
+            group = demand_server_tools(routing, s["id"])
+            out += [demand_usage(routing, x, long=len(group) <= 3) for x in group[:8]]
+    return ("[" + _t("KASAII · herramientas para esta pregunta (llámalas con use_tool tal cual):") + "\n"
+            + "\n".join(out) + "]") if out else ""
 
 
 def demand_describe(routing: dict, names) -> tuple[str, bool]:
     asked = [x.strip() for x in (names if isinstance(names, list) else str(names or "").split(",")) if str(x).strip()]
     out, ok = [], bool(asked)
+    reals = []
     for a in asked[:6]:
         real = demand_resolve(routing, a)
-        if not real:
-            ok = False
-            out.append(_t("{name}: no existe. Mira list_tools.", name=a))
+        if real:
+            reals.append(real)
             continue
+        group = demand_server_tools(routing, a)
+        if group:
+            out.append(_t("{name} es un servidor, no una herramienta. Sus herramientas son:", name=a))
+            reals += group[:8]
+            continue
+        ok = False
+        out.append(demand_unknown(routing, a))
+    for real in dict.fromkeys(reals):
         r = routing[real]
         out.append(f"{real}: {(r.get('desc') or r['tool'])[:400]}\n"
                    + _t("Uso: {u}", u=f'use_tool(name="{real}", arguments={tool_usage(r.get("schema") or {})})'))
@@ -1205,6 +1301,23 @@ def _coerce(v, t):
     return v
 
 
+def drop_junk_args(args, schema, routing) -> dict:
+    """Quita parámetros OPCIONALES que un modelo pequeño rellena con basura: el nombre de una herramienta
+    («path": "wikipedia__get_article»), un marcador copiado del ejemplo («<texto, opcional>») o un texto vacío."""
+    if not isinstance(args, dict) or not isinstance(schema, dict):
+        return args
+    req = set(schema.get("required") or [])
+    names = set(routing) | {r.get("tool") for r in routing.values() if r.get("tool")}
+    out = {}
+    for k, v in args.items():
+        if k not in req and isinstance(v, str):
+            s = v.strip()
+            if not s or s in names or re.fullmatch(r"<[^<>]{1,40}>", s):
+                continue
+        out[k] = v
+    return out
+
+
 def check_args(schema, raw):
     """(args, problema). problema=None si se puede llamar a la herramienta."""
     if isinstance(raw, dict):
@@ -1241,10 +1354,21 @@ def check_args(schema, raw):
     return args, None
 
 
+def short_usage(schema) -> str:
+    """Solo los parámetros obligatorios, con los opcionales nombrados aparte (si se enseñan con su marcador,
+    un modelo pequeño los rellena todos): {"query": "<texto>"} (opcionales: path, max_words)."""
+    schema = schema if isinstance(schema, dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    req = [k for k in (schema.get("required") or []) if k in props]
+    opt = [k for k in props if k not in req]
+    u = tool_usage({"type": "object", "properties": {k: props[k] for k in req}, "required": req})
+    return u + (" (" + _t("opcionales: {l}", l=", ".join(opt)) + ")" if opt else "")
+
+
 def args_notice(name, schema, problem, tries_left: int, via=None) -> str:
-    u = tool_usage(schema or {})
+    u = short_usage(schema)
     if via == "use_tool":                     # herramientas bajo demanda: el ejemplo, con la forma de use_tool
-        u = f'use_tool(name="{name}", arguments={u})'
+        u = f'use_tool(name="{name}", arguments={u.split(" (")[0]})' + (u[len(u.split(" (")[0]):])
     msg = _t("{tool}: {p}. No se ha ejecutado. Uso: {u}", tool=name, p=problem, u=u)
     if len(msg) > USAGE_MAX:
         msg = msg[:USAGE_MAX - 1] + "…"
@@ -1270,6 +1394,13 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
             tools, demand_note = demand_setup(tools, routing)
             demand = bool(demand_note)
         messages = list(messages)
+        if demand:
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i].get("role") == "user":
+                    hint = demand_hint(routing, messages[i].get("content") if isinstance(messages[i].get("content"), str) else "")
+                    if hint:
+                        messages[i] = {**messages[i], "content": messages[i]["content"] + "\n\n" + hint}
+                    break
         maps_id = maps_config(False)["id"]
         notes = ([system_extra] if system_extra else []) + [_t("Responde en el idioma en que escribe el usuario.")]
         if demand_note:
@@ -1284,6 +1415,7 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
             else:
                 messages.insert(0, {"role": "system", "content": note})
         max_tokens = min(max_tokens, max(256, num_ctx // 2))
+        extra = think_cap(extra, max_tokens)
         notified = False
         comp = prompt = 0
         gen = 0.0
@@ -1324,18 +1456,38 @@ def agent_stream(messages, enabled_ids, web, temperature=0.6, max_tokens=4096, m
                 if demand and cname == "use_tool":
                     a, _p = check_args(_DEMAND_SCHEMA[cname], craw)
                     real = demand_resolve(routing, a.get("name"))
+                    group = [] if real else demand_server_tools(routing, a.get("name"))
+                    if len(group) == 1:
+                        real = group[0]
                     if not real:
-                        text = _t("La herramienta {name} no existe. Mira list_tools.", name=a.get("name") or "?")
+                        text = (_t("{name} es un servidor, no una herramienta. Usa una de estas:", name=a.get("name"))
+                                + "\n" + "\n".join(demand_usage(routing, k) for k in group[:8]) if group
+                                else demand_unknown(routing, a.get("name")))
                         yield {"type": "tool_start", "id": c["id"], "name": "use_tool", "arguments": a, "map_tool": False,
                                "server": "kasaii", "tool": "use_tool"}
                         yield {"type": "tool_result", "id": c["id"], "result": text, "ok": False}
                         messages.append({"role": "tool", "tool_call_id": c["id"], "content": text})
                         continue
                     inner = a.get("arguments")
+                    # use_tool(name=…, arguments={"arguments": {…}}): parámetros metidos dos veces; se desenvuelven
+                    props = (routing[real].get("schema") or {}).get("properties") or {}
+                    for _ in range(2):
+                        if isinstance(inner, str):
+                            try:
+                                inner = json.loads(inner)
+                            except (json.JSONDecodeError, TypeError):
+                                break
+                        if (isinstance(inner, dict) and "arguments" not in props and isinstance(inner.get("arguments"), (dict, str))
+                                and set(inner) <= {"arguments", "name"}):
+                            inner = inner["arguments"]
+                        else:
+                            break
                     cname, via = real, "use_tool"
                     craw = inner if isinstance(inner, dict) else (inner if isinstance(inner, str) and inner.strip() else "{}")
                 route = routing.get(cname) or {}
                 args, problem = check_args(route.get("schema"), craw)
+                if route.get("server"):
+                    args = drop_junk_args(args, route.get("schema"), routing)
                 is_map = (not problem and bool(route.get("server")) and route["server"]["id"] == maps_id
                           and route["tool"] in MAP_VIEW_TOOLS)
                 yield {"type": "tool_start", "id": c["id"], "name": cname, "arguments": args, "map_tool": is_map,
