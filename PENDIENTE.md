@@ -1,6 +1,9 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.x (hasta 2.7.6)
+## Hecho en 2.7.x (hasta 2.7.7)
+- **Catálogo 01-01-2027:** mcp-translate v1.0.3 (🔤, «Extra») y mcp-deltachat v1.4.0 (💬, «Extra», carpeta
+  `DeltaChat`, `needs_setup`). Revisados: etiqueta = `main` = `kasaii.json`, cinco idiomas, instalación y arranque con
+  KASAII, descargas (Delta Chat: voz opcional con `extract`), servicio `translate` probado desde KASAII.
 - **2.7.6 — API local para los servidores nuevos (Delta Chat, mcp-translate):**
     - `/api/meta` con `"api": 1`, `features`, `version`, `vision` y `autostart`; «API local de chat» en el contrato.
     - `"keep_alive": true` en `mcp.json`: KASAII no se apaga sin pestañas mientras el servidor esté activo (aviso en la
@@ -323,8 +326,6 @@ mcp-translate: [Claude Doc](https://claude.ai/artifact/SrYh8sAcQowCg2JY1hsm4h). 
 
 - [ ] **Probar con los servidores reales** (aún sin publicar): Delta Chat (móvil, `keep_alive`, `use_settings`, inicio
       de sesión, reinicio del equipo) y mcp-translate (`services`, Hy-MT3 como descarga opcional).
-- [ ] Añadir al catálogo cuando estén publicados: Delta Chat con `"folder": "DeltaChat"`, `"needs_setup": true` y su
-      primera etiqueta (`v1.2.0` o posterior); mcp-translate.
 - [ ] **No suspender el equipo** (Delta Chat, fase 3): opción apagada por defecto, solo con un servidor `keep_alive`
       activo y con cargador; `systemd-inhibit` / `caffeinate -i` / `SetThreadExecutionState`.
 - [ ] **Token `KASAII_API_TOKEN`** para `/api/chat` (fase 3, sin prisa): en `run/webui.json` y en el entorno; solo

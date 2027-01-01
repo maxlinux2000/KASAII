@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-30",
+ "updated": "2027-01-01",
  "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
  "servers": [
   {
@@ -386,6 +386,95 @@
    "install": {
     "posix": [
      "bash",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "translate",
+   "tier": "extra",
+   "name": {
+    "es": "Traductor",
+    "en": "Translate",
+    "fr": "Traducteur",
+    "it": "Traduttore",
+    "de": "Übersetzer"
+   },
+   "icon": "🔤",
+   "description": {
+    "es": "Traduce textos cortos sin conexión, también en equipos lentos.",
+    "en": "Translates short texts offline, even on slow computers.",
+    "fr": "Traduit des textes courts hors ligne, même sur un PC lent.",
+    "it": "Traduce testi brevi offline, anche su computer lenti.",
+    "de": "Übersetzt kurze Texte offline, auch auf langsamen Computern."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-translate",
+   "ref": "v1.0.3",
+   "folder": "translate",
+   "homepage": "https://github.com/maxlinux2000/mcp-translate",
+   "size": "≈ 450 MB",
+   "install": {
+    "posix": [
+     "sh",
+     "install.sh",
+     "--home",
+     "{target}",
+     "--no-service",
+     "-y"
+    ],
+    "windows": [
+     "powershell",
+     "-ExecutionPolicy",
+     "Bypass",
+     "-File",
+     "install.ps1",
+     "-Target",
+     "{target}",
+     "-NoService"
+    ]
+   }
+  },
+  {
+   "id": "deltachat",
+   "tier": "extra",
+   "needs_setup": true,
+   "name": {
+    "es": "Delta Chat",
+    "en": "Delta Chat",
+    "fr": "Delta Chat",
+    "it": "Delta Chat",
+    "de": "Delta Chat"
+   },
+   "icon": "💬",
+   "description": {
+    "es": "Pregunta a tu IA desde el móvil con Delta Chat, sin exponerla a internet.",
+    "en": "Ask your AI from your phone with Delta Chat, without exposing it online.",
+    "fr": "Interrogez votre IA depuis votre mobile avec Delta Chat, sans l’exposer.",
+    "it": "Interroga la tua IA dal telefono con Delta Chat, senza esporla online.",
+    "de": "Frag deine KI vom Handy aus mit Delta Chat, ohne sie ins Netz zu stellen."
+   },
+   "repo": "https://github.com/maxlinux2000/mcp-deltachat",
+   "ref": "v1.4.0",
+   "folder": "DeltaChat",
+   "homepage": "https://github.com/maxlinux2000/mcp-deltachat",
+   "size": "≈ 260 MB (+ 617 MB de voz, opcional)",
+   "install": {
+    "posix": [
+     "sh",
      "install.sh",
      "--home",
      "{target}",
