@@ -366,6 +366,7 @@ def rows(paths: Paths, cfg: dict) -> dict:
                     "downloads": srvdownloads.summary(paths, m, catalog._target(paths, e)),
                     "tier": _tier(e, m), "category": str(m.get("category") or e.get("category") or "utilities")[:30],
                     "summary": i18n.localized(m.get("summary")) or r["description"],
+                    "uninstall_warning": i18n.localized(m.get("uninstall_warning"))[:600],
                     "long": i18n.localized(m.get("description"))[:4000],
                     "emoji": m.get("emoji") or r["icon"], "icon_path": icon, "screenshots": shots,
                     "version": m.get("version"), "license": m.get("license"),
@@ -453,8 +454,10 @@ def _install_programs_of(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> No
             rep.warn(_("«{name}» no se instaló: {e}", name=p["name"], e=str(err).splitlines()[0]))
 
 
-def install_many(paths: Paths, cfg: dict, ids: list[str], rep: Reporter) -> None:
-    """Cola de instalación: uno detrás de otro; un fallo no para los siguientes."""
+def install_many(paths: Paths, cfg: dict, ids: list[str], rep: Reporter, optional: Optional[dict] = None) -> None:
+    """Cola de instalación: uno detrás de otro; un fallo no para los siguientes.
+    optional: {id del servidor: [ids de descargas opcionales marcadas]}."""
+    optional = optional if isinstance(optional, dict) else {}
     ids = [i for i in dict.fromkeys(str(x) for x in ids) if i][:20]
     if not ids:
         raise KasaiiError(_("No has elegido ningún servidor."))
@@ -462,7 +465,9 @@ def install_many(paths: Paths, cfg: dict, ids: list[str], rep: Reporter) -> None
     for n, sid in enumerate(ids):
         rep.steps(n, len(ids), _("Instalando {i} de {n}: {sid}", i=n + 1, n=len(ids), sid=sid))
         try:
-            catalog.install(paths, cfg, sid, rep)
+            opt = optional.get(sid)
+            catalog.install(paths, cfg, sid, rep,
+                            optional={str(x) for x in opt} if isinstance(opt, list) else None)
         except KasaiiError as err:
             rep.warn(f"{sid}: {str(err).splitlines()[0]}")
             errors.append(sid)

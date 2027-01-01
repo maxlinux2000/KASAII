@@ -1,6 +1,24 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.x (hasta 2.7.5)
+## Hecho en 2.7.x (hasta 2.7.6)
+- **2.7.6 — API local para los servidores nuevos (Delta Chat, mcp-translate):**
+    - `/api/meta` con `"api": 1`, `features`, `version`, `vision` y `autostart`; «API local de chat» en el contrato.
+    - `"keep_alive": true` en `mcp.json`: KASAII no se apaga sin pestañas mientras el servidor esté activo (aviso en la
+      barra superior «KASAII sigue encendido por …»; los minutos cuentan desde que desaparece).
+    - `KASAII_WEBUI_URL` en el entorno de los servidores e `IA/run/webui.json` (`url`, `pid`, `api`; 0600).
+    - `content` en lista (partes `text`; imágenes quitadas con aviso), antes se convertía con `str()`.
+    - Ajustes del chat también en el servidor (`chat_settings.json`, `GET/POST /api/chat/settings`); `use_settings`
+      rellena solo `temperature`, `num_ctx`, `max_tokens` y `think`; `num_ctx` limitado al contexto real del motor.
+    - «Abrir KASAII al iniciar sesión» (casilla en Sesión; Linux `.desktop`, macOS LaunchAgent, Windows Inicio), sin
+      cargar el modelo (`kasaii webui start --no-engine`); `legacy` no lo toma por servicio antiguo.
+    - Descargas de servidores: `optional` (casilla en la Tienda), `ram_gb` (aviso), `extract` (descompresión segura y
+      marca por `id` con lista de ficheros), hasta 16; `uninstall_warning` al desinstalar.
+    - `services` en `mcp.json` y cliente interno (`find_service`, `call_service`), aún sin uso propio.
+    - Contrato corregido: `de` en `KASAII_LANG`, cinco idiomas obligatorios, instalación ligera, ARM64 de Windows no
+      exigido, cabecera al día.
+    - Interfaz: el botón «N nuevos / por actualizar» abre la Tienda; el catálogo sale del panel (queda un resumen con
+      «Abrir la tienda»); los servidores de la barra superior en dos líneas cuando son más de tres.
+    - Pista de herramientas bajo demanda marcada como nota de KASAII y más corta.
 - **Herramientas bajo demanda, nombres:** Maple Pro llamó a `describe_tool(name="Wikipedia")` (el servidor) y se rindió
   con «no existe». Ahora la nota de sistema da los nombres exactos de las herramientas de cada servidor;
   `describe_tool` con un nombre de servidor describe todas sus herramientas; `use_tool` con un servidor de una sola
@@ -297,6 +315,31 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   - Volver a mirarlo si: sus tipos de cuantización entran en el llama.cpp oficial (como pasó con `Q2_0`), o publican
     binarios compilados para CPU. Para lo segundo haría falta en KASAII un **motor por modelo** (campo `engine` en el
     catálogo: repositorio, versión y binarios propios en `IA/engine/<nombre>`), sin compilar en el equipo del usuario.
+
+## mcp-deltachat y mcp-translate (acordado el 31-12; casi todo hecho en 2.7.6)
+
+Contrapropuesta a Delta Chat: [Claude Doc](https://claude.ai/artifact/SzHdjuuQ4a6ZESpC9zTkdg) · respuesta a
+mcp-translate: [Claude Doc](https://claude.ai/artifact/SrYh8sAcQowCg2JY1hsm4h). Hecho en 2.7.6: ver «Hecho».
+
+- [ ] **Probar con los servidores reales** (aún sin publicar): Delta Chat (móvil, `keep_alive`, `use_settings`, inicio
+      de sesión, reinicio del equipo) y mcp-translate (`services`, Hy-MT3 como descarga opcional).
+- [ ] Añadir al catálogo cuando estén publicados: Delta Chat con `"folder": "DeltaChat"`, `"needs_setup": true` y su
+      primera etiqueta (`v1.2.0` o posterior); mcp-translate.
+- [ ] **No suspender el equipo** (Delta Chat, fase 3): opción apagada por defecto, solo con un servidor `keep_alive`
+      activo y con cargador; `systemd-inhibit` / `caffeinate -i` / `SetThreadExecutionState`.
+- [ ] **Token `KASAII_API_TOKEN`** para `/api/chat` (fase 3, sin prisa): en `run/webui.json` y en el entorno; solo
+      protege frente a otros usuarios del equipo.
+- [ ] **Imágenes** en `/api/chat` cuando haya un modelo con visión (`--mmproj`): `"vision": true` en `/api/meta`.
+- [ ] **Canal de avisos de los módulos** (antes de traducir avisos): petición local con token, formato
+      `title`/`body`/`lang`/`keep`; después, traducción con mcp-translate y «Ver original».
+- [ ] **Traducir el chat (experimental):** solo tras la prueba de 20 preguntas (es, de) por modelo, con y sin traducción.
+- [ ] **Comprobar (Delta Chat, punto 10):** «Wikipedia Leonardo da Vinci» respondido con la descripción de la herramienta.
+      En 2.7.6 la pista de herramientas va marcada como «Nota de KASAII, no la copies» y con la descripción más corta
+      (240 caracteres). Reproducir; si sigue pasando, reintento automático.
+- [ ] **Para mcp-wikipedia:** `"on_ambiguous": "list"` + `structuredContent` (`title`, `path`, `disambiguation`,
+      `options`); mayúscula inicial («julio césar» → «Julio César»); `get_article` solo con `path`.
+- [ ] Sincronizar el Claude Doc del contrato con `docs/contrato-mcp.md` (2.7.6: API local de chat, `keep_alive`,
+      `services`, descargas opcionales y `extract`, `uninstall_warning`, `KASAII_WEBUI_URL`, correcciones).
 
 ## Posible servidor 3D: Sculta (evaluado el 24-12, sin empezar)
 

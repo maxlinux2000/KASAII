@@ -357,8 +357,46 @@ def discover_mcp_servers() -> list[dict[str, Any]]:
             "description": _loc(data.get("description")),
             "url": url, "transport": data.get("transport") or "streamable-http",
             "auth": data.get("auth") or {"type": "none"}, "path": str(cfg_path),
+            "services": data.get("services") if isinstance(data.get("services"), dict) else {},
         })
     return servers
+
+
+# ---- servicios que un servidor MCP ofrece a KASAII («services» en su mcp.json), p. ej. mcp-translate:
+#   "services": {"translate": {"version": 1, "url": "http://127.0.0.1:10030/v1"}}
+# Reglas: el primer servidor activo que lo anuncie (sin depender de su carpeta); la URL se lee en cada uso (el puerto
+# puede cambiar); se llama desde este proceso (el token de «auth» nunca llega a la página); si falla, se sigue sin él.
+_LOCAL_URL = re.compile(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/[^\s]*)?$")
+
+
+def find_service(name: str, version: int = 1) -> dict | None:
+    """{"url", "headers", "server"} del primer servidor activo que ofrezca el servicio en esa versión, o None."""
+    off = set(mcp_off_get())
+    for s in discover_mcp_servers():
+        sv = (s.get("services") or {}).get(name)
+        if s["id"] in off or not isinstance(sv, dict) or sv.get("version") != version:
+            continue
+        url = str(sv.get("url") or "")
+        if not _LOCAL_URL.match(url):
+            continue
+        return {"url": url.rstrip("/"), "headers": _mcp_auth(s), "server": s["id"]}
+    return None
+
+
+def call_service(name: str, route: str, body: dict, timeout: float = 10.0, version: int = 1) -> dict | None:
+    """POST JSON a un servicio local; None si no hay servicio o falla (nunca lanza: quien llama sigue sin él)."""
+    sv = find_service(name, version)
+    if not sv:
+        return None
+    try:
+        req = urllib.request.Request(sv["url"] + "/" + route.lstrip("/"), data=json.dumps(body).encode(),
+                                     method="POST", headers={"Content-Type": "application/json", **sv["headers"]})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8"))
+            return d if isinstance(d, dict) else None
+    except Exception:   # noqa: BLE001
+        return None
 
 
 MAP_VIEW_TOOLS = {"show_on_map", "set_map_view", "add_map_markers"}
@@ -401,6 +439,72 @@ def maps_config(probe: bool = True) -> dict[str, Any]:
 # ── Datos de la WebUI: conversaciones y style.css ───────────────────────────
 DATA_DIR = Path(os.environ.get("WEBUI_DATA") or APP_DIR)
 CHATS_DIR = DATA_DIR / "chats"
+# API local para clientes (servidores MCP como mcp-deltachat): ver «API local de chat» en docs/contrato-mcp.md.
+# «api» solo sube si un cambio rompe lo anterior; «features» dice qué hay disponible. Los clientes ignoran lo que
+# no conocen y no comparan versiones.
+API_VERSION = 1
+API_FEATURES = ["keep_alive", "webui_url_env", "webui_json", "chat_settings", "downloads_optional",
+                "downloads_extract", "uninstall_warning", "services"]
+
+
+def api_meta() -> dict:
+    out = {"api": API_VERSION, "features": list(API_FEATURES), "vision": False}
+    try:
+        from kasaii import __version__, autostart
+        out["version"] = __version__
+        if autostart.supported():
+            out["features"].append("autostart")
+            out["autostart"] = autostart.enabled()
+    except Exception:   # noqa: BLE001 — sin el paquete kasaii (WebUI suelta)
+        pass
+    return out
+
+
+def write_run_info() -> None:
+    """IA/run/webui.json: dirección actual de la WebUI, para los servidores MCP que siguen vivos tras un cierre de la
+    WebUI (sus variables de entorno se quedaron con los valores de entonces). Solo lo lee el usuario."""
+    try:
+        d = IA_DIR / "run"
+        d.mkdir(parents=True, exist_ok=True)
+        f, tmp = d / "webui.json", d / "webui.json.tmp"
+        tmp.write_text(json.dumps({"url": f"http://{HOST}:{PORT}", "pid": os.getpid(), "api": API_VERSION}), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, f)
+    except OSError as e:
+        print(f"  Aviso: no se pudo escribir run/webui.json ({e})")
+
+
+def clear_run_info() -> None:
+    try:
+        f = IA_DIR / "run" / "webui.json"
+        if f.exists() and json.loads(f.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            f.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def content_text(c) -> tuple[str, bool]:
+    """Texto de un mensaje. «content» puede llegar como lista (formato OpenAI: partes «text» e «image_url»):
+    se juntan las partes de texto; las imágenes no se pueden usar todavía (se avisa)."""
+    if isinstance(c, str):
+        return c, False
+    if isinstance(c, list):
+        texts, image = [], False
+        for part in c:
+            if isinstance(part, str):
+                texts.append(part)
+            elif isinstance(part, dict):
+                if part.get("type") == "text" and isinstance(part.get("text"), str):
+                    texts.append(part["text"])
+                elif part.get("type") in ("image_url", "image", "input_image"):
+                    image = True
+        return "\n".join(texts), image
+    return ("" if c is None else str(c)), False
+
+
 def system_user() -> str:
     """Nombre de la cuenta del sistema ($USER / %USERNAME%) para el icono de las preguntas."""
     for k in ("USER", "USERNAME", "LOGNAME"):
@@ -416,6 +520,62 @@ def system_user() -> str:
 
 MCP_OFF_PATH = DATA_DIR / "mcp_off.json"     # servidores MCP que el usuario ha desactivado en ⚙️
 _MCP_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+
+# ---- ajustes del chat compartidos (para clientes como mcp-deltachat, que no ven el localStorage del navegador)
+CHAT_SETTINGS_FILE = DATA_DIR / "chat_settings.json"
+# lo que «use_settings» puede rellenar; «web» y «tool_mode» los decide siempre el cliente (privacidad: el móvil no
+# debe salir a internet porque alguien activó la búsqueda en el navegador)
+FILLABLE = ("temperature", "num_ctx", "max_tokens", "think")
+
+
+def chat_settings_get() -> dict:
+    try:
+        d = json.loads(CHAT_SETTINGS_FILE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def chat_settings_set(body: dict) -> dict:
+    """Valida y guarda lo que manda la WebUI cada vez que cambia un ajuste (gana el último cambio)."""
+    cur = chat_settings_get()
+    if "temperature" in body:
+        cur["temperature"] = max(0.0, min(float(body["temperature"]), 2.0))
+    for k, lo, hi in (("num_ctx", 1000, 10_000_000), ("max_tokens", 16, 131072)):
+        if k in body:
+            cur[k] = max(lo, min(int(body[k]), hi))
+    if body.get("think") in ("auto", "short", "medium", "unlimited"):
+        cur["think"] = body["think"]
+    if body.get("tool_mode") in ("demand", "all"):
+        cur["tool_mode"] = body["tool_mode"]
+    if isinstance(body.get("web"), dict):
+        cur["web"] = {"enabled": bool(body["web"].get("enabled"))}
+    tmp = CHAT_SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, CHAT_SETTINGS_FILE)
+    return cur
+
+
+_ctx_cache = {"t": 0.0, "url": "", "n": 0}
+
+
+def engine_context() -> int:
+    """Contexto real del motor en marcha (n_ctx de /props), con caché de 30 s; 0 si no se sabe."""
+    url = engine_url()
+    if url == _ctx_cache["url"] and time.time() - _ctx_cache["t"] < 30:
+        return _ctx_cache["n"]
+    n = 0
+    try:
+        base = url[:-3] if url.endswith("/v1") else url
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(base + "/props", timeout=2) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        n = int((d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx") or 0)
+    except Exception:   # noqa: BLE001
+        n = 0
+    _ctx_cache.update(t=time.time(), url=url, n=n)
+    return n
 
 
 def mcp_off_get() -> list[str]:
@@ -1174,7 +1334,7 @@ def demand_usage(routing: dict, real: str, long: bool = False) -> str:
     opt = [k for k in props if k not in req]
     u = tool_usage({"type": "object", "properties": {k: props[k] for k in req}, "required": req})
     desc = re.sub(r"\s+", " ", r.get("desc") or r["tool"]).strip()
-    desc = (desc[:400].rstrip() + ("…" if len(desc) > 400 else "")) if long else _first_sentence(desc, 140)
+    desc = (desc[:240].rstrip() + ("…" if len(desc) > 240 else "")) if long else _first_sentence(desc, 140)
     more = " (" + _t("opcionales: {l}", l=", ".join(opt)) + ")" if opt else ""
     return f'- use_tool(name="{real}", arguments={u}){more}: {desc}'
 
@@ -1212,7 +1372,7 @@ def demand_hint(routing: dict, text: str) -> str:
             seen.add(s["id"])
             group = demand_server_tools(routing, s["id"])
             out += [demand_usage(routing, x, long=len(group) <= 3) for x in group[:8]]
-    return ("[" + _t("KASAII · herramientas para esta pregunta (llámalas con use_tool tal cual):") + "\n"
+    return ("[" + _t("Nota de KASAII, no forma parte de la pregunta y no la copies en tu respuesta. Herramientas para esta pregunta (llámalas con use_tool tal cual):") + "\n"
             + "\n".join(out) + "]") if out else ""
 
 
@@ -1824,6 +1984,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
 .wz-prog{margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
 .wz-prog progress{width:100%;height:12px;accent-color:var(--accent2)}
 .wz-prog .t{font-size:12.5px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+#apps-pill.two{display:inline-grid;grid-template-rows:auto auto;grid-auto-flow:column;column-gap:10px;row-gap:1px;font-size:12px;line-height:1.25;padding-top:2px;padding-bottom:2px;vertical-align:middle;text-align:left}
 #apps-pill .ap-item{padding:0 2px;border-radius:4px}#apps-pill .ap-item:hover{text-decoration:underline}
 .wz-log{margin-top:8px}.wz-log summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
 .wz-log pre{max-height:220px;overflow:auto;font-size:11.5px;line-height:1.4;background:var(--bg2,#111);color:var(--text);padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin:6px 0 0}
@@ -1872,7 +2033,8 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
       <span class="tb-pill" id="tb-head-job" style="display:none"></span>
       <progress id="tb-head-bar" max="1000" aria-label="Progreso"></progress>
       <button type="button" class="btn sm" id="tb-store-btn" title="Servidores MCP y modelos para instalar" onclick="event.stopPropagation();storeOpen()"><span class="ico-store" aria-hidden="true"></span> Tienda</button>
-      <span class="tb-pill new" id="tb-head-cat" style="display:none" title="Servidores nuevos en el catálogo"></span>
+      <span class="tb-pill new" id="tb-head-cat" style="display:none;cursor:pointer" role="button" tabindex="0" title="Abrir la Tienda" onclick="event.stopPropagation();storeOpen()" onkeydown="if(event.key==='Enter'){event.stopPropagation();storeOpen()}"></span>
+      <span class="tb-pill" id="tb-head-keep" style="display:none" title="Mientras este servidor lo pida, KASAII no se apaga aunque cierres las pestañas (el motor sí se duerme). ⏻ Apagar lo apaga todo igualmente."></span>
       <button type="button" class="btn sm primary" id="tb-update-btn" style="display:none;margin-left:auto" onclick="event.stopPropagation();admUpdate()"></button>
       <button type="button" class="btn sm danger" id="tb-off-btn" style="margin-left:auto" title="Apagar KASAII: motor, servidores MCP y WebUI" onclick="event.stopPropagation();admShutdown()">⏻ Apagar</button>
       <span class="chev" id="chev-top">▾</span>
@@ -1970,11 +2132,10 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
             </div>
           </div>
           <div class="tb-card" style="grid-column:1/-1;min-width:0" id="tb-cat-card">
-            <h4>🧩 Catálogo de servidores MCP <span class="tb-hint" id="tb-cat-src"></span>
+            <h4>🧩 Servidores MCP para instalar <span class="tb-hint" id="tb-cat-src"></span>
               <button type="button" class="btn sm primary" style="margin-left:auto" onclick="storeOpen()"><span class="ico-store" aria-hidden="true"></span> Abrir la tienda</button>
               <button type="button" class="btn sm" onclick="admCatRefresh()" id="tb-cat-refresh">↻ Comprobar novedades</button></h4>
-            <div class="tb-sub" id="tb-cat-msg" style="margin-bottom:8px"></div>
-            <div class="cat-grid" id="tb-cat"></div>
+            <div class="tb-sub" id="tb-cat-msg"></div>
             <div class="tb-sub" id="tb-upd" style="margin-top:10px"></div>
           </div>
           <div class="tb-card">
@@ -1984,6 +2145,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
             <div class="tb-actions">
               <button type="button" class="btn primary sm" onclick="admSave(false)">Guardar</button>
               <button type="button" class="btn sm" id="tb-shortcuts" onclick="admShortcuts()">Crear iconos</button>
+              <label class="tb-hint" id="tb-autostart-l" style="display:none;align-items:center;gap:6px;cursor:pointer" title="Arranca KASAII y sus servidores MCP sin abrir el navegador; el modelo se carga con la primera pregunta. Útil para preguntar desde el móvil (Delta Chat)."><input type="checkbox" id="tb-autostart" onchange="admAutostart(this.checked)"> <span data-i18n>Abrir KASAII al iniciar sesión</span></label>
               <button type="button" class="btn danger sm" onclick="admShutdown()">⏻ Apagar KASAII</button>
             </div>
           </div>
@@ -2043,7 +2205,7 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
         <button class="send" id="send-btn" onclick="onSendClick()" title="Enviar">↑</button>
       </div>
       <div class="ctools">
-        <label class="switch sm" title="Permitir al modelo buscar en internet"><input type="checkbox" id="web-toggle" onchange="updateWebHint()"/><span class="slider"></span></label>
+        <label class="switch sm" title="Permitir al modelo buscar en internet"><input type="checkbox" id="web-toggle" onchange="updateWebHint();saveCfg()"/><span class="slider"></span></label>
         <span>🌐 Acceso a internet</span><span id="web-hint">desactivado</span>
         <span class="dbt-tools"><label class="switch sm" title="Agente revisor: un segundo modelo revisa las respuestas"><input type="checkbox" id="dbt-toggle" onchange="dbtToggle()"/><span class="slider"></span></label>
           <span>🥊 Agente revisor</span><select id="dbt-recipe" style="display:none" onchange="dbtSave();dbtCheck()" aria-label="Receta de debate"></select></span>
@@ -2199,7 +2361,9 @@ async function appsLoad(){
   if(d.boot){if(state.boot&&state.boot!==d.boot){location.reload();return}state.boot=d.boot}
   const icon=a=>a.icon||(a.key==='rag'?'📚':'🧩');
   // cada nombre abre su propia pestaña del panel (antes todo el botón abría la primera)
-  $('apps-pill').innerHTML=state.apps.length?state.apps.map(a=>`<span class="ap-item" data-app="${esc(a.key)}">${a.up?'':'○ '}${esc(icon(a))} ${esc(a.display_name)}</span>`).join(' · '):'📚 RAG';
+  const two=state.apps.length>3;   // muchos servidores: en dos líneas para que se vean todos
+  $('apps-pill').classList.toggle('two',two);
+  $('apps-pill').innerHTML=state.apps.length?state.apps.map(a=>`<span class="ap-item" data-app="${esc(a.key)}">${a.up?'':'○ '}${esc(icon(a))} ${esc(a.display_name)}</span>`).join(two?'':' · '):'📚 RAG';
   if(!state.apps.some(a=>a.key===state.appSel))state.appSel=state.apps.length?state.apps[0].key:null;
   const sel=state.apps.find(a=>a.key===state.appSel);
   $('apps-head').textContent='🧩';
@@ -2254,7 +2418,12 @@ const $=id=>document.getElementById(id),val=id=>$(id).value;
 function ja(s){return esc(JSON.stringify(String(s??'')))}   // literal JS seguro dentro de atributos HTML
 const LS_KEY='kasaii-webui-cfg';
 function saveCfg(){try{localStorage.setItem(LS_KEY,JSON.stringify({engine:val('web-engine'),n:val('web-n'),temp:val('temp'),ctx:val('ctx'),
-  think:val('think'),tools:val('tool-mode'),user:val('user-name').trim()}))}catch(e){}}
+  think:val('think'),tools:val('tool-mode'),user:val('user-name').trim()}))}catch(e){}
+  clearTimeout(saveCfg.t);saveCfg.t=setTimeout(syncChatSettings,800)}
+/* Los mismos ajustes, guardados también en KASAII: así los usan otros clientes (Delta Chat) con «use_settings» */
+function syncChatSettings(){const tv=parseFloat(val('temp'));
+  fetch('/api/chat/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Kasaii-Admin':'1'},
+    body:JSON.stringify({num_ctx:ctxValue(),...(Number.isNaN(tv)?{}:{temperature:tv}),...chatOpts(),web:{enabled:$('web-toggle').checked}})}).catch(()=>{})}
 function loadCfg(){try{const c=JSON.parse(localStorage.getItem(LS_KEY)||localStorage.getItem('maple-webui-cfg')||'{}');if(c.engine!=null)$('web-engine').value=c.engine;if(c.n)$('web-n').value=c.n;if(c.temp!=null&&c.temp!=='')$('temp').value=c.temp;if(c.ctx)$('ctx').value=c.ctx;
   if(c.think)$('think').value=c.think;if(c.tools)$('tool-mode').value=c.tools;if(c.user)$('user-name').value=c.user}catch(e){}ctxShow();updateWebHint()}
 function userNameChanged(){if(state.messages.length)renderMessages()}
@@ -2754,6 +2923,7 @@ function admRender(){
   admRenderCatalog(st);
   renderPrograms(st.programs||[]);
   // sesión
+  const as=st.autostart||{};$('tb-autostart-l').style.display=as.supported?'inline-flex':'none';$('tb-autostart').checked=!!as.enabled;
   const se=st.session;$('tb-shortcuts').textContent=st.shortcuts?tr('Rehacer iconos'):tr('Crear iconos de escritorio y menú');
   $('tb-ses-t').innerHTML=(se.shutting_down?tr('Apagando…'):
     (s.running&&se.session.engine_idle_minutes?tr('El motor se dormirá en {n} min si no se usa.',{n:Math.ceil(se.sleeps_in_s/60)}):'')+
@@ -2796,35 +2966,24 @@ function admRenderCatalog(st){
   $('tb-cat-msg').innerHTML=!c.configured?tr('Aún no está configurado el repositorio de KASAII en GitHub (ajuste {k} en {f}). Cuando lo esté, aquí aparecerán los servidores que se pueden instalar.',{k:'<code>kasaii.github_repo</code>',f:'<code>kasaii_config.json</code>'}):
     c.error?tr('⚠ No se pudo descargar el catálogo: {e} · se muestra la última copia.',{e:esc(c.error)}):
     c.rows.length?tr('Cada servidor se descarga de su repositorio, en la versión fijada por el catálogo, y se instala en la carpeta MCP. KASAII lo arranca solo al terminar.'):tr('El catálogo está vacío por ahora.');
-  const busy=adm.jobRunning;
-  $('tb-cat').innerHTML=c.rows.map(r=>{
-    const b=[],tags=[];
-    if(r.new)tags.push('<span class="badge new">'+tr('NUEVO')+'</span>');
-    if(r.update)tags.push(`<span class="badge upd">${esc(r.installed_ref||'?')} → ${esc(r.ref)}</span>`);
-    else if(r.installed)tags.push(`<span class="badge ok">${tr('✔ instalado')}${r.installed_ref?' '+esc(r.installed_ref):''}</span>`);
-    if(r.setup)tags.push('<span class="badge setup">'+tr('⚙ pendiente de configurar')+'</span>');
-    if(!r.compatible)tags.push(`<span class="badge">${tr('requiere KASAII {v}',{v:esc(r.min_kasaii)})}</span>`);
-    const dis=busy||!r.compatible?' disabled':'';
-    if(!r.installed)b.push(`<button type="button" class="btn primary sm"${dis} onclick="admCatInstall(${ja(r.id)})">${tr('⬇ Instalar')}</button>`);
-    else{if(r.update)b.push(`<button type="button" class="btn primary sm"${dis} onclick="admCatInstall(${ja(r.id)},true)">${tr('⬆ Actualizar')}</button>`);
-      b.push(`<button type="button" class="btn sm"${busy?' disabled':''} onclick="admCatRemove(${ja(r.id)})">${tr('🗑 Desinstalar')}</button>`)}
-    if(r.homepage)b.push(`<a class="tb-hint" href="${esc(r.homepage)}" target="_blank" rel="noopener">${tr('código ↗')}</a>`);
-    return `<div class="cat-item"><div class="ct"><span class="ci">${esc(r.icon)}</span><span>${esc(r.name)}</span><span class="tb-hint">${esc(r.ref||'')}</span></div>
-      <div class="cb">${tags.join(' ')}</div><div class="cd">${esc(r.description)}</div>
-      ${r.system_deps||r.size?`<div class="cm">${r.size?'📦 '+esc(r.size):''}${r.system_deps&&r.size?' · ':''}${r.system_deps?tr('Necesita: {d}',{d:esc(r.system_deps)}):''}</div>`:''}
-      <div class="cb">${b.join(' ')}</div></div>`}).join('');
+  if(c.configured&&!c.error&&c.rows.length){const nIns=c.rows.filter(r=>r.installed).length;
+    $('tb-cat-msg').innerHTML=esc(tr('{n} servidores en el catálogo · {i} instalados',{n:c.rows.length,i:nIns}))+
+      (nUpd?' · <strong>'+esc(tn(nUpd,'{n} por actualizar','{n} por actualizar'))+'</strong>':'')+(nNew?' · '+esc(tn(nNew,'{n} nuevo','{n} nuevos')):'')+
+      ' — '+esc(tr('se instalan, actualizan y desinstalan desde la Tienda.'))}
   $('tb-upd').innerHTML=!u.configured?'':u.available?tr('⬆ Hay una versión nueva de KASAII: {v} (tienes {c})',{v:`<strong>${esc(u.latest)}</strong>`,c:esc(u.current)})+(u.url?` · <a href="${esc(u.url)}" target="_blank" rel="noopener">${tr('novedades ↗')}</a>`:'')+(u.appimage?' · '+tr('descarga el paquete nuevo desde la página'):''):
     `KASAII ${esc(u.current)} · ${u.latest?tr('es la última versión'):tr('sin releases publicadas todavía')}`+(u.checked_at?' · '+tr('comprobado {d}',{d:fmtDT(u.checked_at*1000)}):'')+(u.error?' · ⚠ '+esc(u.error):'');
   // al abrir el panel, los «nuevos» dejan de serlo
   if(nNew&&state.open==='top'&&!adm.seenSent){adm.seenSent=true;setTimeout(()=>admPost('catalog/seen').catch(()=>{}),4000)}
 }
+async function admAutostart(on){try{await admPost('autostart',{on})}catch(e){admErr(e)}admLoad()}
 async function admCatRefresh(){const b=$('tb-cat-refresh');b.disabled=true;b.textContent=tr('Comprobando…');
   try{await admPost('catalog/refresh');adm.seenSent=false}catch(e){admErr(e)}finally{b.disabled=false;b.textContent=tr('↻ Comprobar novedades');admLoad()}}
 async function admCatInstall(id,upd){const r=adm.st.catalog.rows.find(x=>x.id===id);if(!r)return;
   if(!confirm((upd?tr('¿Actualizar {name} {ref}?',{name:r.name,ref:r.ref||''}):tr('¿Instalar {name} {ref}?',{name:r.name,ref:r.ref||''}))+'\n\n'+tr('Se descargará de:')+'\n'+(r.repo||r.homepage||'')+'\n\n'+tr('y se ejecutará su instalador en este equipo.')+(r.system_deps?'\n\n'+tr('Necesita: {d}',{d:r.system_deps}):'')+(upd?'\n\n'+tr('Sus datos y su configuración se conservan.'):'')))return;
   try{await admPost('catalog/install',{id})}catch(e){admErr(e)}}
 async function admCatRemove(id){const r=adm.st.catalog.rows.find(x=>x.id===id);if(!r)return;
-  if(!confirm(tr('¿Desinstalar {name}?',{name:r.name})+'\n\n'+tr('Se para y su carpeta se mueve a MCP/.papelera (sus datos no se pierden; puedes borrarla después).')))return;
+  const sw=((typeof sto!=='undefined'&&sto.rows||[]).find(x=>x.id===id)||{}).uninstall_warning;   // aviso del propio servidor
+  if(!confirm(tr('¿Desinstalar {name}?',{name:r.name})+'\n\n'+tr('Se para y su carpeta se mueve a MCP/.papelera (sus datos no se pierden; puedes borrarla después).')+(sw?'\n\n⚠ '+sw:'')))return;
   try{await admPost('catalog/uninstall',{id})}catch(e){admErr(e)}}
 async function admUpdate(){const u=(adm.st||{}).update||{};if(!u.available)return;
   if(u.appimage){window.open(u.url,'_blank','noopener');return}
@@ -2887,7 +3046,9 @@ async function admShutdown(){
   try{await admPost('shutdown')}catch(e){}kOff()}
 async function kBeat(){
   if(adm.off)return;
-  try{const r=await fetch('/api/admin/heartbeat');if(!r.ok)throw 0;adm.beatFail=0}
+  try{const r=await fetch('/api/admin/heartbeat');if(!r.ok)throw 0;adm.beatFail=0;
+    try{const j=await r.json(),k=(j&&j.keep_alive)||[],e=$('tb-head-keep');e.style.display=k.length?'':'none';
+      if(k.length)e.textContent='🔌 '+tr('KASAII sigue encendido por {s}',{s:k.join(', ')})}catch(e){}}
   catch(e){if(++adm.beatFail>=2)kOff(tr('KASAII no responde: se ha apagado o se ha cerrado. Vuelve a abrirlo con su icono.'))}}
 adm.beatFail=0;setInterval(kBeat,30000);kBeat();
 async function admCancel(){try{await admPost('job/cancel')}catch(e){admErr(e)}}
@@ -3033,7 +3194,7 @@ async function wizModel(){const id=wiz.model;if(!id)return;
 function wizTodo(w){if(!wiz.checked)wiz.checked=new Set((w.servers||[]).filter(x=>x.checked&&!x.installed).map(x=>x.id));
   return (w.servers||[]).filter(x=>!x.installed&&wiz.checked.has(x.id)).map(x=>x.id)}
 /* «Descarga también: bge-m3 (610 MiB)», solo lo que aún no está */
-function dlText(ds){const p=(ds||[]).filter(d=>!d.present);if(!p.length)return '';
+function dlText(ds){const p=(ds||[]).filter(d=>!d.present&&!d.optional);if(!p.length)return '';
   return tr('Descarga también: {l}',{l:p.map(d=>d.label+(d.size_text?' ('+d.size_text+')':'')).join(', ')})}
 function wizCard2(w){
   const ss=w.servers||[],run=wiz.busy==='servers';wizTodo(w);
@@ -3158,7 +3319,7 @@ function instRender(){
       (progs.length?`<li>🔑 ${tr('También instala {p}: el sistema te pedirá la contraseña de administrador.',{p:'<strong>'+esc(progs.join(', '))+'</strong>'})}</li>`:'')+
       (dlText(r.downloads)?`<li>⬇ ${esc(dlText(r.downloads))}</li>`:'')+
       (r.needs_setup?`<li>⚙ ${tr('Después se abre aquí mismo su configuración (por ejemplo, para elegir qué descargar).')}</li>`:'')+
-      `</ul><div class="tb-row" style="margin-top:14px"><button type="button" class="btn primary" ${adm.jobRunning||!r.compatible?'disabled':''} onclick="instGo()">${upd?'⬆ '+tr('Actualizar'):'⬇ '+tr('Instalar')}</button><button type="button" class="btn" onclick="instClose()">${tr('Cancelar')}</button>`+
+      `</ul>`+instOptional(r)+`<div class="tb-row" style="margin-top:14px"><button type="button" class="btn primary" ${adm.jobRunning||!r.compatible?'disabled':''} onclick="instGo()">${upd?'⬆ '+tr('Actualizar'):'⬇ '+tr('Instalar')}</button><button type="button" class="btn" onclick="instClose()">${tr('Cancelar')}</button>`+
       (adm.jobRunning?`<span class="tb-hint">${tr('Espera a que termine la tarea en curso.')}</span>`:'')+'</div>'}
   else if(ins.phase==='run')body=`<div class="wz-prog"><div class="l" id="in-prog-l">${esc(ins.line||tr('Empezando…'))}</div><progress id="in-prog" max="1000"></progress><div class="t" id="in-prog-t"></div></div>`+
     (progs.length?`<p class="tb-hint">🔑 ${tr('Si aparece una ventana pidiendo la contraseña, es para instalar {p}.',{p:esc(progs.join(', '))})}</p>`:'');
@@ -3170,7 +3331,12 @@ function instRender(){
     `<div class="tb-row"><button type="button" class="btn primary" onclick="instClose()">${tr('Cerrar')}</button></div>`;
   else if(ins.phase==='error')body=`<p class="err">❌ ${esc(ins.err||tr('error'))}</p>${logTail(ins.lines)}<div class="tb-row"><button type="button" class="btn primary" onclick="ins.phase='ask';instRender()">${tr('Reintentar')}</button><button type="button" class="btn" onclick="instClose()">${tr('Cerrar')}</button></div>`;
   sh.innerHTML=head+body}
-async function instGo(){try{ins.phase='run';ins.lines=[];instRender();await admPost('catalog/install_many',{ids:[ins.id]})}catch(e){ins.phase='error';ins.err=e.message;instRender()}}
+/* Descargas opcionales del servidor («optional» en su kasaii.json): casillas sin marcar, con tamaño y aviso de RAM */
+function instOptional(r){const o=(r.downloads||[]).filter(d=>d.optional&&!d.present);if(!o.length)return '';
+  return `<div class="tb-sub" style="margin-top:8px">${tr('Descargas opcionales:')}</div>`+o.map(d=>`<label style="display:flex;gap:8px;align-items:flex-start;margin:6px 0;cursor:pointer"><input type="checkbox" class="in-opt" value="${esc(d.id)}"><span>${esc(d.label)}${d.size_text?' <span class="tb-hint">('+esc(d.size_text)+')</span>':''}`+
+    (d.ram_ok===false?`<br><span class="tb-hint">⚠ ${tr('Necesita unos {g} GB de RAM y este equipo tiene {t} GB: puede ir muy lento.',{g:d.ram_gb,t:d.ram_total_gb})}</span>`:'')+'</span></label>').join('')}
+async function instGo(){const opt=[...document.querySelectorAll('#k-inst .in-opt:checked')].map(x=>x.value);
+  try{ins.phase='run';ins.lines=[];instRender();await admPost('catalog/install_many',{ids:[ins.id],optional:opt.length?{[ins.id]:opt}:{}})}catch(e){ins.phase='error';ins.err=e.message;instRender()}}
 function instJob(j){
   if(ins.phase!=='run')return;
   if(j.lines&&j.lines.length){ins.line=j.lines[j.lines.length-1];ins.lines.push(...j.lines);if(ins.lines.length>400)ins.lines.splice(0,ins.lines.length-400)}
@@ -3483,7 +3649,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/meta":
             self._json(200, {"engine_url": engine_url(), "model": engine_model(), "admin": admin_api() is not None,
                 "ia_dir": str(IA_DIR), "mcp_root": str(MCP_ROOT), "host": HOST, "port": PORT,
-                "lang": lang_info(), "user": system_user()}); return
+                "lang": lang_info(), "user": system_user(), **api_meta()}); return
         if path == "/api/apps":
             self._json(200, {"apps": mcp_apps(), "boot": BOOT_ID}); return
         if path == "/api/admin/store/asset":
@@ -3513,6 +3679,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, maps_config(parse_qs(parsed.query).get("probe", ["1"])[0] != "0")); return
         if path == "/api/mcp":
             self._json(200, {"servers": discover_mcp_servers(), "boot": BOOT_ID, "off": mcp_off_get()}); return
+        if path == "/api/chat/settings":
+            self._json(200, chat_settings_get()); return
         self._json(404, {"error": "not found"})
 
     def do_PUT(self):
@@ -3563,6 +3731,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "invalid json"}); return
             code, obj = mod.handle("POST", path, parse_qs(parsed.query), body if isinstance(body, dict) else {})
             self._json(code, obj); return
+        if path == "/api/chat/settings":
+            if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
+                self._json(403, {"error": "forbidden"}); return
+            try:
+                body = json.loads(raw.decode() or "{}")
+                self._json(200, chat_settings_set(body if isinstance(body, dict) else {})); return
+            except (ValueError, TypeError, OSError) as e:
+                self._json(400, {"error": str(e)}); return
         if path == "/api/mcp/enabled":
             if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
                 self._json(403, {"error": "forbidden"}); return
@@ -3601,10 +3777,11 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(messages, list) or not messages:
             self._json(400, {"error": "messages required"}); return
         clean: list[dict] = []
+        had_image = False
         for m in messages:
             if isinstance(m, dict) and m.get("role") in ("user", "assistant", "system"):
-                c = m.get("content") or ""
-                c = c if isinstance(c, str) else str(c)
+                c, img = content_text(m.get("content"))
+                had_image = had_image or img
                 if clean and clean[-1]["role"] == m["role"] and m["role"] != "system":
                     clean[-1]["content"] += "\n\n" + c   # plantillas de chat exigen roles alternos
                 else:
@@ -3615,6 +3792,9 @@ class Handler(BaseHTTPRequestHandler):
         enabled = [str(x) for x in enabled] if isinstance(enabled, list) else []
         ids = {k: str(payload[k]) for k in ("chat_id", "turn_id")      # identifican el chat y el turno
                if isinstance(payload.get(k), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", payload[k])}
+        if payload.get("use_settings") is True:   # rellena solo los campos que faltan (un 0 o false presentes cuentan)
+            saved = chat_settings_get()
+            payload = {**{k: saved[k] for k in FILLABLE if k in saved and k not in payload}, **payload}
         web = payload.get("web") if isinstance(payload.get("web"), dict) else {}
         tool_mode = "demand" if payload.get("tool_mode") == "demand" else "all"
         think = think_extra(payload.get("think"))
@@ -3631,6 +3811,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         self.close_connection = True
+        if had_image:
+            self._emit({"type": "notice", "text": _t("Este modelo no puede ver imágenes: se han quitado de la pregunta.")})
         mod = admin_api()
         with (mod.chat_active() if mod else contextlib.nullcontext()):
             if mod:   # motor dormido o parado: se despierta y se avisa en el chat
@@ -3641,6 +3823,9 @@ class Handler(BaseHTTPRequestHandler):
                             self._emit({"type": "done"}); return
                 except ConnectionError:
                     return
+            real = engine_context()   # tras despertar: nunca más contexto del que tiene el motor
+            if real and num_ctx > real:
+                num_ctx = real
             if path == "/api/debate":
                 task = clean[-1]["content"] if clean[-1]["role"] == "user" else ""
                 if not task:
@@ -3690,6 +3875,7 @@ def main():
     print(f"  Datos:     {DATA_DIR}  (chats/, style.css)")
     for a in mcp_apps(probe=False):
         print(f"  App MCP:   {a['display_name']} → {a['web_url']}")
+    write_run_info()
     mod = admin_api()
     if mod:   # sesión: arranca motor y MCP, vigila la inactividad y sabe apagarlo todo
         mod.session_boot(lambda: threading.Thread(target=httpd.shutdown, daemon=True).start())
@@ -3700,6 +3886,7 @@ def main():
     except KeyboardInterrupt:
         print("\nParado.")
     httpd.server_close()
+    clear_run_info()
     print("KASAII WebUI cerrada.")
 
 if __name__ == "__main__":

@@ -191,8 +191,9 @@ def _source_zip(e: dict) -> str:
     return f"https://api.github.com/repos/{gh[0]}/{gh[1]}/zipball/{e['ref']}"
 
 
-def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
-    """Instala o actualiza un servidor del catálogo con su propio instalador."""
+def install(paths: Paths, cfg: dict, sid: str, rep: Reporter, optional: Optional[set] = None) -> None:
+    """Instala o actualiza un servidor del catálogo con su propio instalador.
+    optional: ids de las descargas opcionales («optional» en su kasaii.json) que el usuario ha marcado."""
     cat = load(paths, cfg)
     e = _entry(cat, sid)
     name = i18n.localized(e.get("name")) or sid
@@ -241,7 +242,7 @@ def install(paths: Paths, cfg: dict, sid: str, rep: Reporter) -> None:
         man = None
     if isinstance(man, dict):      # descargas grandes que declara (modelos…): antes de arrancarlo, con barra
         from . import srvdownloads
-        srvdownloads.fetch_all(paths, man, target, rep)
+        srvdownloads.fetch_all(paths, man, target, rep, optional=optional)
     (target / MARKER).write_text(json.dumps({"id": sid, "ref": e.get("ref"), "repo": e.get("repo"),
                                              "installed_at": time.strftime("%Y-%m-%d %H:%M"),
                                              "kasaii": versioning.current()}, indent=1), encoding="utf-8")
@@ -269,6 +270,13 @@ def uninstall(paths: Paths, cfg: dict, sid: str, rep: Reporter, delete_data: boo
     target = _target(paths, e)
     if not target.exists():
         raise KasaiiError(_('{v} no está instalado.', v=e.get('name') or sid))
+    if delete_data:   # aviso propio del servidor («uninstall_warning» en su kasaii.json): p. ej. claves o copias
+        try:
+            w = i18n.localized(json.loads((target / ".kasaii-manifest.json").read_text(encoding="utf-8")).get("uninstall_warning"))
+            if w:
+                rep.warn(str(w)[:600])
+        except (OSError, ValueError, AttributeError):
+            pass
     mcpctl.stop(paths, target.name, rep)
     import os
     cmd = _command(e, "uninstall", {"python": sys.executable, "target": str(target), "ia_dir": str(paths.base),

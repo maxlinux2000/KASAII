@@ -209,6 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
     wb.add_argument("--chats", action="store_true", help=_("con uninstall --purge: borrar también chats/ y ajustes"))
     wb.add_argument("--log", help=_("fichero de registro (modo run)"))
     wb.add_argument("--delay", type=float, default=0, help=argparse.SUPPRESS)
+    wb.add_argument("--no-engine", action="store_true", help=_("con start: no cargar el modelo (se carga con la primera pregunta)"))
     ct = sub.add_parser("catalog", help=_("catálogo de servidores MCP instalables"))
     ct.add_argument("action", choices=["list", "refresh", "install", "uninstall"])
     ct.add_argument("id", nargs="?", help=_("servidor del catálogo"))
@@ -423,7 +424,7 @@ def _webui_cmd(args, paths: Paths, rep: CliReporter) -> int:
     if act == "install":
         webui.install(paths, rep)
     elif act == "start":
-        webui.start(paths, rep)
+        webui.start(paths, rep, no_engine=bool(getattr(args, "no_engine", False)))
     elif act == "stop":
         rep.log("WebUI detenida." if webui.stop(paths, rep) else _("La WebUI no estaba en marcha."))
     elif act == "restart":

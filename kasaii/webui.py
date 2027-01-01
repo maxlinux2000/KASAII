@@ -228,7 +228,8 @@ def _port_busy(p: int) -> bool:
         return False
 
 
-def start(paths: Paths, rep: Reporter) -> None:
+def start(paths: Paths, rep: Reporter, no_engine: bool = False) -> None:
+    """no_engine: arranque al iniciar sesión; la WebUI y los MCP arrancan, el modelo se carga con la 1.ª pregunta."""
     check_python()
     if not installed(paths):
         install(paths, rep)
@@ -239,8 +240,11 @@ def start(paths: Paths, rep: Reporter) -> None:
         raise KasaiiError(_('El puerto {port} lo usa otro programa. Cambia WEBUI_PORT en {webui_env}.', port=port(paths), webui_env=paths.webui_env))
     paths.ensure()
     kw: dict = {"creationflags": 0x08000000 | 0x00000200} if IS_WINDOWS else {"start_new_session": True}
+    env = _env(paths, paths.webui_log)
+    if no_engine:
+        env["KASAII_NO_ENGINE"] = "1"
     p = subprocess.Popen([sys.executable, str(paths.webui_app)], cwd=str(paths.webui),
-                         env=_env(paths, paths.webui_log), stdin=subprocess.DEVNULL,
+                         env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kw)
     paths.webui_pid.write_text(str(p.pid))
     for _i in range(20):

@@ -1,6 +1,6 @@
 # KASAII — Contrato para servidores MCP
 
-Versión del 17 de diciembre de 2026 (KASAII 2.7.0). Este fichero es una copia del documento de trabajo del contrato.
+Versión del 1 de enero de 2027 (KASAII 2.7.6). Este fichero es una copia del documento de trabajo del contrato.
 
 ## Contexto
 
@@ -68,6 +68,8 @@ KASAII lee `mcp.json` para saber dónde escucha el servidor. Nunca lo escribe: e
 | `description` | no | Texto de ayuda en la WebUI. |
 | `enabled` | no | `false` = KASAII no lo arranca ni lo usa. Por defecto, `true`. |
 | `auth` | no | Solo `bearer` con `token_env` (ver Autenticación). |
+| `keep_alive` | no | `true` = KASAII no se apaga por falta de pestañas mientras este servidor esté activado y responda (el motor sí se duerme). Para servidores que esperan mensajes, como Delta Chat. Los minutos de apagado cuentan desde que desaparece. Ver «API local de chat». |
+| `services` | no | API HTTP que el servidor ofrece a KASAII y a otros módulos: `{"translate": {"version": 1, "url": "http://127.0.0.1:10030/v1"}}`. Solo direcciones de este equipo; usa el token de `auth`. Ver «Servicios para KASAII». |
 
 Reglas al reescribirlo en cada arranque:
 
@@ -297,7 +299,11 @@ Los programas con `bundled: false` y sin `optional` hacen que el servidor vaya a
 | `KASAII_LANG` | sí | sí |
 | `KASAII_PYTHON` (Python con el que crear `.venv`) | sí | sí |
 | `KASAII_LLAMA_SERVER` (si el motor está instalado) | sí | sí |
+| `KASAII_WEBUI_URL` (dirección de la WebUI, p. ej. `http://127.0.0.1:9999`) | no | sí |
 | `KASAII=1`, `KASAII_TARGET`, `KASAII_VERSION` | sí | no |
+
+Si la WebUI se reinicia mientras el servidor sigue vivo, su dirección actual está en `IA_DIR/run/webui.json`
+(`{"url", "pid", "api"}`, solo legible por el usuario). Un servidor que llama a la WebUI la relee si la conexión falla.
 
 ## Interfaz web propia
 
@@ -368,7 +374,15 @@ dicen antes qué se va a descargar y cuánto ocupa.
   servidor). Sin `..` y sin rutas absolutas: una ruta que se salga de esas carpetas se ignora.
 - `size` (bytes) y `sha256` son opcionales, pero recomendados. Si el fichero ya está con ese tamaño, no se vuelve a
   descargar. Si el sha256 no coincide, se borra.
-- Como mucho 8 descargas de hasta 64 GiB cada una.
+- Como mucho 16 descargas de hasta 64 GiB cada una.
+- `"optional": true`: no se descarga salvo que el usuario la marque en la tienda (casilla sin marcar, con el tamaño).
+  El servidor tiene que funcionar sin ella y puede seguir ofreciéndola en su página.
+- `"ram_gb"`: memoria que necesita al usarse; si el equipo tiene menos, la tienda avisa (pero deja descargarla).
+- `"extract": "{models}/voz"` **en lugar de** `dest`: para archivos `.tar.gz`, `.tar.bz2`, `.tar.xz` o `.zip`. Exige
+  `size` y `sha256`. KASAII comprueba el fichero, lo descomprime dentro de esa carpeta (solo ficheros normales: sin
+  rutas que salgan de ella, enlaces ni dispositivos), lo borra y anota en `.kasaii-extracted.json` de la carpeta, por
+  `id`, el sha256 y la lista de ficheros. Si falta alguno de esos ficheros, la descarga se repite. Varias entradas
+  pueden compartir carpeta. KASAII 2.7.5 y anteriores ignoran las entradas sin `dest`.
 - KASAII descarga después de ejecutar el instalador y antes de arrancar el servidor: al arrancar, el servidor ya
   encuentra el fichero.
 - Un fallo no rompe la instalación: queda un aviso y el servidor tiene que funcionar igual, con menos funciones, y
@@ -400,7 +414,7 @@ KASAII funciona en español, inglés, francés, italiano y alemán. El usuario l
 
 | Momento | Cómo llega | Valor |
 | --- | --- | --- |
-| Instalación desde el catálogo | variable de entorno `KASAII_LANG` del instalador | `es`, `en`, `fr` o `it` |
+| Instalación desde el catálogo | variable de entorno `KASAII_LANG` del instalador | `es`, `en`, `fr`, `it` o `de` |
 | Arranque del servidor | variable de entorno `KASAII_LANG` | ídem |
 | Cada llamada MCP desde el chat | cabeceras HTTP `Accept-Language` y `X-Kasaii-Lang` | ídem |
 | Interfaz web incrustada (`web_url`, `setup_url`) | `?lang=` en la URL y `postMessage({type: 'kasaii:lang', lang})` al cargarla | ídem |
@@ -447,7 +461,7 @@ Cada servidor funciona en Linux, macOS y Windows, en procesadores x64 y ARM64 (A
 | Instalador | `install.sh --home {target} --no-service -y` | `install.ps1 -Target {target} -NoService` |
 | Python | `KASAII_PYTHON` para crear su `.venv` | `KASAII_PYTHON` para crear su `.venv` |
 | Parada | SIGTERM al grupo de procesos | `taskkill /T /F` |
-| Binarios incluidos | uno por sistema y procesador (`linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`) | `windows-x64` |
+| Binarios incluidos | uno por sistema y procesador (`linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`) | `windows-x64` (ARM64 no se exige) |
 
 - [ ] Rutas con `pathlib` u `os.path`, nunca `/` ni `\` escritos a mano. Los datos van dentro de su carpeta, nunca en `~/.config`, `%APPDATA%` ni rutas fijas como `/usr/share`.
 - [ ] Los `.sh` funcionan con el `bash` 3.2 de macOS y con `sh` de Debian: nada de `readlink -f`, `sed -i` sin sufijo ni `grep -P`.
@@ -534,13 +548,14 @@ KASAII lee el `kasaii.json` de esa versión (`ref`) antes de instalar, y guarda 
 | Clave | Obligatoria | Qué es |
 | --- | --- | --- |
 | `schema`, `id`, `version` | sí | `id` igual que en el catálogo y que no cambie nunca; `version` igual que la etiqueta (`v1.0.0` → `1.0.0`) |
-| `name`, `summary` | sí | nombre y una línea (máx. 80 caracteres), en los cinco idiomas si es posible |
+| `name`, `summary` | sí | nombre y una línea (máx. 80 caracteres), en los cinco idiomas |
 | `description` |  | texto largo, markdown sencillo (párrafos, listas, negrita, enlaces) |
 | `emoji`, `icon` | `emoji` sí | `icon`: SVG, o PNG cuadrado de 256 px con fondo transparente; el emoji es el respaldo sin conexión |
 | `screenshots` |  | hasta 5 PNG o JPG, horizontales (16:10), máx. 1600 px de ancho y 500 KB cada una |
 | `category` | sí | `knowledge`, `productivity`, `utilities`, `media` o `development` |
 | `tools` |  | herramientas que añade al chat, con ejemplos de preguntas |
 | `requirements` | sí | sistemas, RAM, disco al instalar y tras configurar, programas externos (`bundled: true` si los trae él). KASAII comprueba lo que puede y avisa antes de instalar |
+| `uninstall_warning` |  | texto por idioma que la tienda enseña al desinstalar (p. ej. «se pierden las claves y las copias») |
 | `setup` |  | `{"needed": true, "summary": {…}}` (o `false`): si necesita configuración inicial (`setup_url`) y qué se hace en ella (ver «Configuración inicial») |
 | `permissions` |  | qué hace con la red, con los ficheros o ejecutando código. **Obligatorio** si ejecuta código (sandbox) o envía datos fuera del equipo |
 | `data` |  | carpetas con datos del usuario: se conservan al actualizar y al desinstalar |
@@ -550,11 +565,95 @@ KASAII lee el `kasaii.json` de esa versión (`ref`) antes de instalar, y guarda 
 Cambios que piden la tienda y el cartel de bienvenida:
 
 - [ ] **`kasaii.json` y `assets/`** (icono y capturas) en la raíz del repositorio.
-- [ ] **Instalación ligera**: el instalador solo deja el servidor listo (código y dependencias, en pocos minutos). Las descargas grandes (Wikipedia, mapas, modelos) van en la configuración inicial (`setup_url`), donde el usuario elige y ve el progreso. Así el cartel de bienvenida puede instalar tres o cuatro servidores seguidos sin bloquearse.
+- [ ] **Instalación ligera**: el instalador solo deja el servidor listo (código y dependencias, en pocos minutos). Lo que el usuario elige (Wikipedia, mapas) va en la configuración inicial (`setup_url`), donde ve el progreso; los modelos fijos, en `downloads`. Así el cartel de bienvenida puede instalar tres o cuatro servidores seguidos sin bloquearse.
 - [ ] **Requisitos honestos**: si hace falta Docker, LibreOffice o un programa del sistema, se declara en `requirements.programs`. Si falta, el instalador termina con un mensaje claro de qué instalar, en `KASAII_LANG`.
 - [ ] **Versiones con etiqueta** (`v1.0.0`) y `version` en `kasaii.json` igual que la etiqueta. Mientras no haya etiquetas, el catálogo puede apuntar a `main`: KASAII guardará el commit instalado y avisará de actualización cuando cambie, pero cada cambio en `main` llegará a todos los usuarios sin revisión.
 - [ ] **Instalaciones seguidas**: el instalador no debe suponer que es el único en marcha (nada de bloqueos globales ni puertos fijos durante la instalación), porque KASAII encadenará varios.
 - [ ] **Servidores que ejecutan código** (sandbox): `permissions` explica qué aísla y qué no. KASAII no los preselecciona nunca.
+
+## API local de chat
+
+Un servidor puede hacer preguntas a la IA de KASAII, con sus herramientas, como hace el navegador (p. ej. mcp-deltachat
+responde desde el móvil). Siempre en `127.0.0.1`, en la dirección de `KASAII_WEBUI_URL` (o `IA_DIR/run/webui.json`).
+Estas direcciones forman parte del contrato y no cambian sin subir `api`:
+
+| Dirección | Para qué |
+| --- | --- |
+| `GET /api/meta` | `api` (hoy 1), `features`, `version`, `model`, `engine_url`, `vision` y, si existe, `autostart` |
+| `POST /api/chat` | Hacer la pregunta (respuesta NDJSON) |
+| `GET /api/mcp` | Servidores disponibles: `servers[].id`, menos los de `off` (apagados en la WebUI) |
+| `GET /api/chat/settings` | Ajustes del chat que el usuario eligió en el navegador |
+| `GET /api/admin/heartbeat` | Latido de pestaña abierta; con la feature `keep_alive`, usar esa clave en su lugar |
+
+**Versiones.** `api` solo sube si un cambio rompe lo anterior. `features` dice qué hay: `keep_alive`, `webui_url_env`,
+`webui_json`, `chat_settings`, `downloads_optional`, `downloads_extract`, `uninstall_warning`, `services` y, si el
+sistema lo admite, `autostart`. Un cliente decide por `features`, nunca por el número de versión de KASAII. Sin `api`
+(KASAII 2.7.5 o anterior) solo existen `POST /api/chat`, `GET /api/mcp`, `GET /api/meta` y el latido.
+
+**Petición** (`POST /api/chat`, JSON):
+
+```json
+{
+  "messages": [{"role": "system", "content": "…"}, {"role": "user", "content": "…"}],
+  "enabled_mcp": ["wikipedia", "office"],
+  "tool_mode": "demand",
+  "web": {"enabled": false},
+  "use_settings": true,
+  "chat_id": "dc0123456789abcdef", "turn_id": "dc1798729200000"
+}
+```
+
+- `content` puede ser texto o una lista de partes (`{"type": "text", "text": …}`); las partes `image_url` se quitan
+  con un aviso mientras `/api/meta` no diga `"vision": true`.
+- `use_settings: true` rellena con los ajustes del navegador **solo** `temperature`, `num_ctx`, `max_tokens` y `think`,
+  y solo si faltan (un `0` o `false` presentes cuentan). `web` y `tool_mode` los decide siempre el cliente.
+- `num_ctx` nunca supera el contexto real del motor: KASAII lo limita después de despertarlo.
+- `chat_id` y `turn_id`: letras, números, `_` y `-`, hasta 64.
+- Cabeceras opcionales: `Accept-Language`, `X-Kasaii-Lang` y `X-Kasaii-Client` (sale en el registro).
+
+**Respuesta**: NDJSON, un evento por línea. **El cliente ignora los eventos y campos que no conoce.**
+
+| Evento | Campos | Qué es |
+| --- | --- | --- |
+| `content` | `text` | Trozo de la respuesta |
+| `thinking` | `text` | Trozo del razonamiento |
+| `round` | `n` | Empieza otra ronda tras usar herramientas |
+| `tool_start` | `id`, `name`, `arguments` | Va a usar una herramienta |
+| `tool_result` | `id`, `result`, `ok` | Resultado de la herramienta (mismo `id` que su `tool_start`) |
+| `progress` | `total`, `cache`, `processed` | Progreso leyendo la pregunta |
+| `notice` | `text` | Aviso (contexto recortado, imágenes quitadas…) |
+| `wake`, `wake_done` | `text` / `seconds` | El motor estaba dormido y se despierta |
+| `stats` | `stats` | Tiempo y tokens |
+| `error` | `message` | Error |
+| `done` | | Fin |
+
+Para cancelar, se cierra la conexión: el motor deja de generar.
+
+**Mantener KASAII encendido.** KASAII se apaga tras `shutdown_minutes` sin pestañas abiertas. Un servidor que espera
+mensajes escribe `"keep_alive": true` en su `mcp.json` (escritura atómica) mientras lo necesite y la quita cuando no.
+Mientras esté activado y responda, KASAII no se apaga; la barra superior lo dice («KASAII sigue encendido por …») y
+⏻ Apagar lo apaga todo igualmente. La clave se puede escribir siempre: las versiones antiguas la ignoran. Solo para
+ellas (sin la feature `keep_alive`) hace falta el latido cada 30 s.
+
+**Abrir KASAII al iniciar sesión** (feature `autostart`). Casilla del panel de control, apagada por defecto: arranca
+la WebUI y los servidores MCP sin abrir el navegador y sin cargar el modelo. El servidor puede recomendarla en su
+configuración, pero no la activa por su cuenta.
+
+## Servicios para KASAII (services)
+
+Un servidor puede ofrecer una API a KASAII y a otros módulos y anunciarla en `mcp.json`, en cada arranque:
+
+```json
+"services": {"translate": {"version": 1, "url": "http://127.0.0.1:10030/v1"}}
+```
+
+- `version` es la del servicio, no la del servidor. Solo valen direcciones de este equipo.
+- Usa el mismo token que `auth`. KASAII llama desde su propio proceso: el token nunca llega a la página.
+- KASAII usa el primer servidor activo que anuncie el servicio (sin depender de su carpeta) y lee la dirección en
+  cada uso. Si no hay servicio o falla, sigue sin él y no muestra ningún error.
+
+Servicios conocidos: `translate` v1 (mcp-translate). KASAII aún no lo usa por su cuenta: la traducción de avisos
+espera a que exista un canal de avisos, y la del chat, a las pruebas.
 
 ## Cómo comprobarlo con KASAII
 

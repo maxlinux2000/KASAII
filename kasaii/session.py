@@ -9,6 +9,7 @@ Lo arrancado por otros (un servicio antiguo, otro programa) nunca se para.
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -33,6 +34,7 @@ _state = {
     "known_mcp": None,           # carpetas MCP vistas (las nuevas se arrancan solas)
     "pending_mcp": {},           # carpeta nueva → (primera vez vista, firma) mientras se instala
     "next_net": 0.0,             # próxima consulta de catálogo y versiones
+    "keep_alive": [],            # servidores MCP que piden mantener KASAII encendido («keep_alive» en mcp.json)
 }
 _shutdown_cb: Optional[Callable[[], None]] = None
 _job_running: Callable[[], bool] = lambda: False
@@ -87,7 +89,18 @@ def snapshot() -> dict:
     idle = now - _state["last_engine"]
     return {"session": sc, "engine_idle_s": round(idle), "slept_at": _state["slept_at"],
             "sleeps_in_s": max(0, round(sc["engine_idle_minutes"] * 60 - idle)) if sc["engine_idle_minutes"] else None,
-            "events": list(_state["events"]), "shutting_down": _state["shutting_down"]}
+            "events": list(_state["events"]), "shutting_down": _state["shutting_down"],
+            "keep_alive": list(_state["keep_alive"])}
+
+
+def keep_alive_servers(paths: Paths) -> list[str]:
+    """Servidores activados y en marcha con «"keep_alive": true» en su mcp.json (p. ej. Delta Chat, que espera
+    mensajes del móvil): mientras haya alguno, KASAII no se apaga por falta de pestañas. El motor sí duerme."""
+    out = []
+    for m in mcpctl.discover(paths):
+        if m.enabled and mcpctl._read_json(m.folder / "mcp.json").get("keep_alive") is True and mcpctl.is_up(m):
+            out.append(m.display_name)
+    return out
 
 
 def _engine_activity(s) -> bool:
@@ -133,7 +146,9 @@ def boot_job(rep: Reporter) -> None:
     s = settings(cfg)
     servers = [m for m in mcpctl.discover(paths) if m.enabled and m.launcher] if sc["start_mcp"] else []
     engine_step = False
-    if sc["start_engine"]:
+    if os.environ.get("KASAII_NO_ENGINE") == "1":   # arranque al iniciar sesión: el motor despierta con la 1.ª pregunta
+        rep.log(_("Motor: se cargará con la primera pregunta (arranque al iniciar sesión)."))
+    elif sc["start_engine"]:
         st = server.status(paths, cfg)
         ref = models.active_ref(cfg, paths, s)
         if st["running"]:
@@ -222,6 +237,11 @@ def _watch() -> None:
                 _state["slept_at"] = now
                 _event(_('Motor dormido tras {idle_min} min sin uso', idle_min=idle_min))
             off_min = sc["shutdown_minutes"]
+            if off_min > 0:
+                # los minutos cuentan desde que desaparece el último keep_alive, no desde la última pestaña
+                _state["keep_alive"] = keep_alive_servers(paths)
+                if _state["keep_alive"]:
+                    _state["last_heartbeat"] = now
             if off_min > 0 and now - _state["last_heartbeat"] > off_min * 60:
                 rep.log(_('{off_min} min sin ninguna pestaña de KASAII abierta: se apaga todo.', off_min=off_min))
                 shutdown_all(rep)

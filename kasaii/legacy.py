@@ -50,6 +50,7 @@ def _needles(paths: Paths) -> list[str]:
 
 
 def find(paths: Paths) -> list[BgService]:
+    from .autostart import NAMES as AUTOSTART       # «abrir al iniciar sesión» de esta versión: no es antiguo
     found: list[BgService] = []
     needles = _needles(paths)
     if IS_LINUX:
@@ -72,6 +73,8 @@ def find(paths: Paths) -> list[BgService]:
             except OSError:
                 continue
             label = pl.stem
+            if label in AUTOSTART:
+                continue
             if label in OWN or _mentions(txt, needles):
                 rc, out = capture(["launchctl", "print", f"gui/{os.getuid()}/{label}"])
                 found.append(BgService("launchd", label, str(pl), rc == 0 and "state = running" in out, label in OWN))
@@ -89,7 +92,7 @@ def find(paths: Paths) -> list[BgService]:
                                                or "ejecut" in row[3].lower(), False))
         startup = Path(os.environ.get("APPDATA", Path.home())) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
         for f in sorted(startup.glob("*")) if startup.is_dir() else []:
-            if f.suffix.lower() not in (".lnk", ".vbs", ".cmd", ".bat"):
+            if f.suffix.lower() not in (".lnk", ".vbs", ".cmd", ".bat") or f.name in AUTOSTART:
                 continue
             try:
                 raw = f.read_bytes()

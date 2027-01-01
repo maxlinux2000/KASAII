@@ -168,8 +168,11 @@ def start(paths: Paths, key: str, rep: Reporter, wait: float = 25.0) -> None:
     # KASAII_LANG: idioma de KASAII (es|en|fr|it); el servidor lo usa en sus mensajes y su interfaz
     from . import engine
     from .config import load_config
+    from . import webui
+    # KASAII_WEBUI_URL: dirección de la WebUI (API local de chat). Si la WebUI se reinicia en otro puerto mientras el
+    # servidor sigue vivo, la actual está en IA_DIR/run/webui.json.
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "IA_DIR": str(paths.base), **i18n.env_for_mcp(),
-           **engine.env_for_mcp(paths, load_config(paths)), **srv.env}
+           **engine.env_for_mcp(paths, load_config(paths)), "KASAII_WEBUI_URL": webui.url(paths), **srv.env}
     kw: dict = {"creationflags": 0x08000000 | 0x00000200} if IS_WINDOWS else {"start_new_session": True}
     p = subprocess.Popen(srv.launcher, cwd=str(srv.folder), env=env, stdin=subprocess.DEVNULL,
                          stdout=log, stderr=subprocess.STDOUT, close_fds=True, **kw)

@@ -16,7 +16,7 @@ from collections import deque
 from typing import Any, Callable, Optional
 
 from .i18n import _
-from . import __version__, catalog, debate, i18n, engine, gguf, installer, legacy, mcpctl, models, server, session, shortcuts, store, updates, webui
+from . import __version__, autostart, catalog, debate, i18n, engine, gguf, installer, legacy, mcpctl, models, server, session, shortcuts, store, updates, webui
 from .config import (DEFAULT_CONFIG_FILE, Paths, cpu_arch, load_config, os_name, save_config, settings)
 from .util import Cancelled, KasaiiError, Rate, Reporter, human_size, progress_text, ram_total_bytes
 
@@ -199,6 +199,7 @@ def state() -> dict:
         "mcp_root": str(paths.base / "MCP"),
         "background_services": [s.as_dict() | {"restore": legacy.how_to_restore(s.as_dict())} for s in legacy.find(paths)],
         "shortcuts": shortcuts.installed(),
+        "autostart": {"supported": autostart.supported(), "enabled": autostart.enabled()},
         "session": session.snapshot(),
         "catalog": catalog.status(paths, cfg),
         "update": updates.check(paths, cfg, network=False),
@@ -584,6 +585,10 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
                         rep.log("   " + _("para volver a activarlo:") + " " + legacy.how_to_restore(s.as_dict()))
         return _start_job(_("Desactivar servicios en segundo plano"), svc_job)
 
+    if sub == "/autostart":
+        if body.get("on"):
+            return _sync(lambda rep: autostart.enable(paths, rep))
+        return _sync(lambda rep: autostart.disable(rep))
     if sub == "/shortcuts":
         if body.get("remove"):
             return _sync(lambda rep: shortcuts.remove(rep))
@@ -609,7 +614,8 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         return _start_job(_('Desinstalar {sid}', sid=sid), lambda rep: catalog.uninstall(*_paths_cfg(), sid, rep, delete_data=delete))
     if sub == "/catalog/install_many":
         ids = body.get("ids") if isinstance(body.get("ids"), list) else []
-        return _start_job(_("Instalar servidores MCP"), lambda rep: store.install_many(*_paths_cfg(), ids, rep))
+        opt = body.get("optional") if isinstance(body.get("optional"), dict) else {}
+        return _start_job(_("Instalar servidores MCP"), lambda rep: store.install_many(*_paths_cfg(), ids, rep, optional=opt))
     if sub == "/wizard/model":   # asistente: elegir el modelo, instalar el motor si falta y descargarlo
         mid = str(body.get("id") or "")
         models.ref_by_id(cfg, paths, mid)          # error claro si no existe
