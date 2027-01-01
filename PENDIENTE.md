@@ -1,7 +1,7 @@
 # Pendiente para la próxima versión de KASAII
 
 ## Hecho en 2.7.x (hasta 2.7.7)
-- **Catálogo 01-01-2027:** mcp-translate v1.0.3 (🔤, «Extra») y mcp-deltachat v1.4.0 (💬, «Extra», carpeta
+- **Catálogo 01-01-2027:** mcp-translate v1.0.4 (🔤, «Extra») y mcp-deltachat v1.4.0 (💬, «Extra», carpeta
   `DeltaChat`, `needs_setup`). Revisados: etiqueta = `main` = `kasaii.json`, cinco idiomas, instalación y arranque con
   KASAII, descargas (Delta Chat: voz opcional con `extract`), servicio `translate` probado desde KASAII.
 - **2.7.6 — API local para los servidores nuevos (Delta Chat, mcp-translate):**
