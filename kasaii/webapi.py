@@ -552,7 +552,12 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
 
     if sub == "/model/remove":
         ref = models.ref_by_id(cfg, paths, body.get("id") or "")
-        if ref.kind == "maple":
+        if ref.kind == "catalog":   # del catálogo: solo el fichero; sigue en la lista para volver a bajarlo
+            if cfg.get("active_model") == ref.id:
+                raise KasaiiError(_("{m} es el modelo en uso: elige otro antes de borrarlo.", m=ref.label))
+            debate.stop_aux(paths, cfg)      # por si lo tenía cargado el revisor (en Windows el fichero quedaría bloqueado)
+            models.delete_file(ref, paths)
+        elif ref.kind == "maple":
             models.delete_file(ref, paths)
         else:
             models.remove_custom(cfg, paths, ref.id, delete=bool(body.get("delete_file", True)) and ref.url is not None)

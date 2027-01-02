@@ -8,6 +8,9 @@
       piensa sin escribir (≈ 3,5 caracteres por token de máx. tokens − 1024), lo repite una vez con razonamiento corto
       y «low», y si sigue sin escribir: veredicto «∅ SIN RESPUESTA» y fin del debate con la respuesta del autor.
     - Nemotron como revisor, por defecto con razonamiento «low» en el catálogo (antes «medium»).
+    - Borrar un modelo del catálogo (Nemotron, Bonsai…) desde el panel o la Tienda daba «No hay ningún modelo
+      llamado …»: se trataba como modelo propio. Ahora se borra solo el fichero (sigue en la lista para volver a
+      bajarlo); antes se para el segundo motor por si lo usaba el revisor, y el modelo en uso no se deja borrar.
     - Ternary Bonsai 2.5 27B en el catálogo (experimental, autor o revisor): `Q2_0`, 7.673.194.848 bytes, sha256
       `84496171…b3b9fa`, llama.cpp b11556+, contexto 32K, razonamiento «medium» (el de fábrica es «xhigh»; «low» no
       existe), `--top-k 20 --min-p 0`, `--reasoning-budget 8192`. RAM estimada 11 GB: comprobarla, y también si su
