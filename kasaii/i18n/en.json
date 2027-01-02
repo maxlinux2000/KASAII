@@ -412,5 +412,6 @@
  "✅ {name} {v} instalado en {target}": "✅ {name} {v} installed in {target}",
  "✔ Terminado": "✔ Done",
  "❌ Valor no válido en {key}={v}": "❌ Invalid value in {key}={v}",
- "❌ {config} no es JSON válido: {e}": "❌ {config} isn't valid JSON: {e}"
+ "❌ {config} no es JSON válido: {e}": "❌ {config} isn't valid JSON: {e}",
+ "{m} es el modelo en uso: elige otro antes de borrarlo.": "{m} is the model in use: choose another one before deleting it."
 }
