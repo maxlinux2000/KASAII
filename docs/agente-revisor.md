@@ -27,6 +27,19 @@ falta algo, explica qué (tamaño, RAM necesaria frente a la del equipo, versió
 - El revisor termina con `APROBADO` o `CAMBIOS: …` (también vale en inglés, francés, italiano o alemán: `GENEHMIGT` / `ÄNDERUNGEN: …`).
 - En el historial que se manda al modelo después del debate solo queda la última respuesta del autor.
 
+## Si el revisor no escribe nada
+
+Algunos modelos piensan tanto que gastan toda la respuesta sin llegar a escribir la revisión (visto con Nemotron). El
+tope de razonamiento de llama.cpp no siempre los frena, porque solo actúa si reconoce las marcas de razonamiento de
+la plantilla. Por eso KASAII:
+
+- corta el turno del revisor cuando lleva unos 3,5 caracteres por token de «máx. tokens − 1024» pensando sin escribir;
+- se lo pide otra vez con razonamiento corto (y «low» si el modelo tiene niveles de razonamiento), pidiéndole la
+  revisión en pocas líneas;
+- si tampoco escribe, marca el turno como **∅ SIN RESPUESTA** y el debate termina con la última respuesta del autor.
+
+Al autor nunca le llega una revisión vacía, ni los pensamientos del revisor.
+
 ## Recetas
 
 Incluidas: `kasaii/debates/autor-revisor.json` (3 rondas) y `abogado-del-diablo.json` (2 rondas). Las del

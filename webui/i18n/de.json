@@ -491,5 +491,10 @@
  "🧠 Modelos": "🧠 Modelle",
  "🧠 Modelos y motor": "🧠 Modelle und Engine",
  "🧩 Servidores MCP para instalar": "🧩 MCP-Server zum Installieren",
- "🧪 experimental": "🧪 experimentell"
+ "🧪 experimental": "🧪 experimentell",
+ "El revisor lleva demasiado tiempo pensando sin escribir la revisión: se corta.": "Der Prüfer denkt zu lange nach, ohne die Prüfung zu schreiben: Er wird abgebrochen.",
+ "El revisor no ha escrito ninguna revisión; se le pide otra vez, más breve.": "Der Prüfer hat keine Prüfung geschrieben; er wird erneut gefragt, kürzer.",
+ "El revisor no ha llegado a responder: el debate termina con la última respuesta del autor.": "Der Prüfer hat nicht geantwortet: Die Debatte endet mit der letzten Antwort des Autors.",
+ "No pienses más: escribe ya tu revisión, en pocas líneas, y termina con el veredicto.": "Hör auf nachzudenken: Schreib jetzt deine Prüfung in wenigen Zeilen und schließe mit dem Urteil.",
+ "∅ SIN RESPUESTA": "∅ KEINE ANTWORT"
 }

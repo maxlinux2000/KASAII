@@ -1726,8 +1726,14 @@ def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096,
     author_msgs = list(context or []) + [{"role": "user", "content": task}]
     critiques, approved, rnd = [], False, 0
 
-    def turn(role_key, role, msgs, tools, use_web):
-        """Un turno: arranca (o cambia) el motor de ese papel y ejecuta el agente. Devuelve el texto final."""
+    # Un revisor que solo piensa (Nemotron con razonamiento «medium» llegó a gastar los 4096 tokens sin escribir
+    # nada) se corta antes de agotar la respuesta: el tope de razonamiento de llama.cpp solo actúa si reconoce las
+    # marcas de razonamiento de la plantilla, y con algunos modelos no lo hace. ~3,5 caracteres por token.
+    think_chars_max = max(4000, int((max_tokens - 1024) * 3.5))
+
+    def turn(role_key, role, msgs, tools, use_web, quick=False):
+        """Un turno: arranca (o cambia) el motor de ese papel y ejecuta el agente. Devuelve el texto final.
+        quick: reintento del revisor que no escribió nada (razonamiento corto y, si el modelo lo admite, «low»)."""
         eng = None
         for ev in mod.debate_engine(role["model_id"], mode):
             if ev["type"] == "engine":
@@ -1738,8 +1744,15 @@ def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096,
             raise RuntimeError(_t("No se pudo arrancar el motor de {r}.", r=role["name"]))
         out = []
         extra = dict(think or {})
-        if role.get("chat_template_kwargs"):
-            extra["chat_template_kwargs"] = role["chat_template_kwargs"]
+        ctk = dict(role.get("chat_template_kwargs") or {})
+        if quick:
+            extra.update(think_extra("short") or {})
+            if "reasoning_effort" in ctk:
+                ctk["reasoning_effort"] = "low"
+        if ctk:
+            extra["chat_template_kwargs"] = ctk
+        limit = (think_chars_max // 2 if quick else think_chars_max) if role_key == "reviewer" else None
+        think_chars = 0
         gen = agent_stream(msgs, tools, use_web, temperature, max_tokens, num_ctx=num_ctx,
                            url=eng["url"], model=eng["model"], extra=extra or None, system_extra=role.get("system"),
                            ids=ids if role_key == "author" else None,     # el revisor no cuenta para la memoria
@@ -1751,6 +1764,13 @@ def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096,
                     continue
                 if t == "content":
                     out.append(ev["text"])
+                if t == "thinking" and limit:
+                    think_chars += len(ev.get("text") or "")
+                    if think_chars > limit and not "".join(out).strip():
+                        yield {**ev, "role": role_key}
+                        yield {"type": "notice", "role": role_key,
+                               "text": _t("El revisor lleva demasiado tiempo pensando sin escribir la revisión: se corta.")}
+                        break
                 if t == "round" and ev.get("n", 0) > 0 and out:
                     out.append("\n\n")
                 if t == "error":
@@ -1773,8 +1793,18 @@ def debate_stream(task, rid, enabled_ids, web, temperature=0.6, max_tokens=4096,
                           + _t("Respuesta del autor (ronda {n} de {t}):", n=rnd, t=rounds) + f"\n{answer}\n"
                           + (("\n" + _t("Tus críticas anteriores (resumidas):") + prev + "\n") if critiques else ""))
             critique = yield from turn("reviewer", r_role, [{"role": "user", "content": review_req}], r_tools, None)
+            if not critique:   # solo pensó: otra vez, con poco razonamiento y pidiendo la revisión ya
+                yield {"type": "notice", "role": "reviewer",
+                       "text": _t("El revisor no ha escrito ninguna revisión; se le pide otra vez, más breve.")}
+                critique = yield from turn("reviewer", r_role, [{"role": "user", "content": review_req + "\n\n" + _t(
+                    "No pienses más: escribe ya tu revisión, en pocas líneas, y termina con el veredicto.")}],
+                    r_tools, None, quick=True)
             v = mod.debate_verdict(critique)
             yield {"type": "verdict", "round": rnd, "value": v}
+            if v == "empty":   # nunca se pasa al autor una revisión vacía: queda su última respuesta
+                yield {"type": "notice", "role": "reviewer",
+                       "text": _t("El revisor no ha llegado a responder: el debate termina con la última respuesta del autor.")}
+                break
             if v == "approved":
                 approved = True
                 break
@@ -2462,7 +2492,7 @@ function paintAssistant(d,m){
   d.querySelector('.answer').innerHTML=(m.wake&&!m.content)?'<p class="k-wake"><span class="k-spin" aria-hidden="true"></span>'+esc(m.wake)+'</p>':
     wait?'<p class="k-wait">'+esc(tr('Leyendo tu pregunta y las herramientas…'))+' <span class="k-secs">'+(m._pp!=null&&m._pp<100?m._pp+' % · ':'')+Math.round((Date.now()-m._t0)/1000)+' s</span></p>':md(m.content||'');const ca=d.querySelector('[data-a=copyall]');if(ca)ca.hidden=!(m.thinking&&m.thinking.trim());
   d.querySelector('.slot-err').innerHTML=m.error?'<span class="err">'+esc(m.error)+'</span>':'';
-  const vs=d.querySelector('.vslot');if(vs)vs.innerHTML=m.verdict?(m.verdict==='approved'?'<span class="vbadge ok">'+tr('✔ APROBADO')+'</span>':'<span class="vbadge ch">'+tr('✎ CAMBIOS')+'</span>'):'';
+  const vs=d.querySelector('.vslot');if(vs)vs.innerHTML=m.verdict?(m.verdict==='approved'?'<span class="vbadge ok">'+tr('✔ APROBADO')+'</span>':m.verdict==='empty'?'<span class="vbadge">'+tr('∅ SIN RESPUESTA')+'</span>':'<span class="vbadge ch">'+tr('✎ CAMBIOS')+'</span>'):'';
   const se=d.querySelector('.slot-end');if(se)se.innerHTML=m.debateEnd?'<div class="dbt-end">'+(m.debateEnd.approved?tr('✔ El revisor aprueba la respuesta (ronda {n}).',{n:m.debateEnd.rounds}):tr('Sin acuerdo tras {n} rondas: la última respuesta del autor queda con los cambios pendientes que señala el revisor.',{n:m.debateEnd.rounds}))+'</div>':'';
 }
 const ASSIST_SLOTS=()=>'<div class="meta"></div><div class="slot-think"></div><div class="slot-tools"></div><div class="answer md"></div><div class="slot-err"></div><div class="msg-actions"><button class="ibtn" data-a="copymd" title="'+esc(tr('Copia el texto tal cual, con su código markdown'))+'">'+tr('📋 Copiar Respuesta MD')+'</button><button class="ibtn" data-a="copytxt" title="'+esc(tr('Copia el texto sin sintaxis markdown'))+'">'+tr('📋 Copiar Respuesta')+'</button><button class="ibtn" data-a="copyall" title="'+esc(tr('Razonamiento + respuesta'))+'">'+tr('📋 Copiar Respuesta + Razonamiento')+'</button></div>';

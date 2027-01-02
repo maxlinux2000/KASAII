@@ -491,5 +491,10 @@
  "🧠 Modelos": "🧠 Models",
  "🧠 Modelos y motor": "🧠 Models and engine",
  "🧩 Servidores MCP para instalar": "🧩 MCP servers to install",
- "🧪 experimental": "🧪 experimental"
+ "🧪 experimental": "🧪 experimental",
+ "El revisor lleva demasiado tiempo pensando sin escribir la revisión: se corta.": "The reviewer has been thinking too long without writing the review: it is cut off.",
+ "El revisor no ha escrito ninguna revisión; se le pide otra vez, más breve.": "The reviewer wrote no review; it is asked again, more briefly.",
+ "El revisor no ha llegado a responder: el debate termina con la última respuesta del autor.": "The reviewer did not manage to reply: the debate ends with the author's last answer.",
+ "No pienses más: escribe ya tu revisión, en pocas líneas, y termina con el veredicto.": "Stop thinking: write your review now, in a few lines, and end with the verdict.",
+ "∅ SIN RESPUESTA": "∅ NO REPLY"
 }

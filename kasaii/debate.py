@@ -258,7 +258,10 @@ def finish(paths: Paths) -> None:
 # ----------------------------------------------------------------------------- veredicto
 
 def verdict(text: str) -> str:
-    """'approved' | 'changes' según la última línea con veredicto del revisor."""
+    """'approved' | 'changes' según la última línea con veredicto del revisor; 'empty' si no escribió nada
+    (p. ej. se le acabaron los tokens pensando)."""
+    if not (text or "").strip():
+        return "empty"
     for line in reversed([x.strip() for x in (text or "").splitlines() if x.strip()][-6:]):
         up = line.upper().strip("*_#>`: ")
         if any(up.startswith(w) or w in up.split() for w in APPROVE_WORDS):

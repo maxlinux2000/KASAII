@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2027-01-01",
+ "updated": "2027-01-02",
  "_comment": "Catálogo de KASAII: servidores MCP («servers») y modelos («models») que KASAII ofrece instalar. KASAII lo lee de la rama main de este repositorio. Formato: docs/catalogo.md.",
  "servers": [
   {
@@ -572,7 +572,7 @@
     "temperature": 0.6,
     "top_p": 0.95,
     "chat_template_kwargs": {
-     "reasoning_effort": "medium"
+     "reasoning_effort": "low"
     },
     "reasoning_efforts": [
      "low",
@@ -635,6 +635,72 @@
      "q8_0",
      "--cache-type-v",
      "q8_0",
+     "--reasoning-budget",
+     "8192",
+     "--reasoning-budget-message",
+     "Thinking budget reached. Stop planning now and write the final answer, following every constraint of the request."
+    ]
+   }
+  },
+  {
+   "id": "bonsai-2.5-27b",
+   "icon": "🌲",
+   "family": "bonsai",
+   "experimental": true,
+   "roles": [
+    "author",
+    "reviewer"
+   ],
+   "name": {
+    "es": "Ternary Bonsai 2.5 27B",
+    "en": "Ternary Bonsai 2.5 27B",
+    "fr": "Ternary Bonsai 2.5 27B",
+    "it": "Ternary Bonsai 2.5 27B",
+    "de": "Ternary Bonsai 2.5 27B"
+   },
+   "summary": {
+    "es": "Grande (basado en Qwen3.8 27B): mucho más capaz y bueno con las herramientas, pero lento en un procesador sin gráfica. Pensado para el debate como autor o revisor, donde importa más la calidad que la velocidad.",
+    "en": "Large (based on Qwen3.8 27B): far more capable and good with tools, but slow on a CPU without a graphics card. Meant for the debate as author or reviewer, where quality matters more than speed.",
+    "fr": "Grand (basé sur Qwen3.8 27B) : bien plus capable et bon avec les outils, mais lent sur un processeur sans carte graphique. Pensé pour le débat comme auteur ou relecteur, où la qualité compte plus que la vitesse.",
+    "it": "Grande (basato su Qwen3.8 27B): molto più capace e bravo con gli strumenti, ma lento su un processore senza scheda grafica. Pensato per il dibattito come autore o revisore, dove conta più la qualità della velocità.",
+    "de": "Groß (basiert auf Qwen3.8 27B): deutlich fähiger und gut mit Werkzeugen, aber langsam auf einem Prozessor ohne Grafikkarte. Gedacht für die Debatte als Autor oder Prüfer, wo Qualität mehr zählt als Tempo."
+   },
+   "alias": "bonsai-2.5-27b",
+   "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+   "file": "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+   "size_bytes": 7673194848,
+   "size": "7.7 GB",
+   "sha256": "84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa",
+   "ram_gb": 11,
+   "min_engine": 11556,
+   "arch": "qwen3.8",
+   "quant": "Q2_0",
+   "tools": "yes",
+   "license": "Apache-2.0",
+   "attribution": "Prism ML · Qwen3.8",
+   "homepage": "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+   "settings": {
+    "context_size": 32768,
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "chat_template_kwargs": {
+     "reasoning_effort": "medium"
+    },
+    "reasoning_efforts": [
+     "medium",
+     "xhigh"
+    ],
+    "extra_args": [
+     "-fa",
+     "on",
+     "--cache-type-k",
+     "q8_0",
+     "--cache-type-v",
+     "q8_0",
+     "--top-k",
+     "20",
+     "--min-p",
+     "0",
      "--reasoning-budget",
      "8192",
      "--reasoning-budget-message",
