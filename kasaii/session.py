@@ -35,7 +35,14 @@ _state = {
     "pending_mcp": {},           # carpeta nueva → (primera vez vista, firma) mientras se instala
     "next_net": 0.0,             # próxima consulta de catálogo y versiones
     "keep_alive": [],            # servidores MCP que piden mantener KASAII encendido («keep_alive» en mcp.json)
+    "keep_alive_extra": [],      # otros motivos de la propia WebUI (p. ej. el modelo ofrecido en la red de casa)
 }
+
+
+def set_keep_alive_extra(names: list[str]) -> None:
+    """La WebUI avisa de que algo suyo necesita KASAII encendido sin pestañas (acceso desde la red)."""
+    with _lock:
+        _state["keep_alive_extra"] = [str(n) for n in names][:5]
 _shutdown_cb: Optional[Callable[[], None]] = None
 _job_running: Callable[[], bool] = lambda: False
 
@@ -239,7 +246,7 @@ def _watch() -> None:
             off_min = sc["shutdown_minutes"]
             if off_min > 0:
                 # los minutos cuentan desde que desaparece el último keep_alive, no desde la última pestaña
-                _state["keep_alive"] = keep_alive_servers(paths)
+                _state["keep_alive"] = keep_alive_servers(paths) + list(_state["keep_alive_extra"])
                 if _state["keep_alive"]:
                     _state["last_heartbeat"] = now
             if off_min > 0 and now - _state["last_heartbeat"] > off_min * 60:

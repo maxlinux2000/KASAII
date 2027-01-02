@@ -107,6 +107,20 @@ def localized(r: dict) -> dict:
 
 # ----------------------------------------------------------------------------- modelos y memoria
 
+def reviewer_choice(paths: Paths, cfg: dict) -> Optional[str]:
+    """Modelo elegido como revisor («debate_reviewer» en la configuración), si existe y no es el modelo en uso."""
+    mid = cfg.get("debate_reviewer")
+    if not isinstance(mid, str) or not mid:
+        return None
+    try:
+        ref = models.ref_by_id(cfg, paths, mid)
+    except KasaiiError:
+        return None
+    if ref.id == models.active_ref(cfg, paths, settings(cfg)).id:
+        return None
+    return ref.id
+
+
 def role_ref(paths: Paths, cfg: dict, role: dict) -> models.ModelRef:
     if role["model"] in ("active", ""):
         return models.active_ref(cfg, paths, settings(cfg))
@@ -130,7 +144,10 @@ def plan(paths: Paths, cfg: dict, rid: str) -> dict:
     active = models.active_ref(cfg, paths, settings(cfg))
     roles, missing = {}, []
     refs = {}
+    chosen = reviewer_choice(paths, cfg)          # revisor elegido en la lista de modelos («🦅 Revisor»)
     for k, role in r["roles"].items():
+        if k == "reviewer" and chosen:
+            role = {**role, "model": chosen}
         try:
             ref = role_ref(paths, cfg, role)
         except KasaiiError as e:
@@ -139,7 +156,11 @@ def plan(paths: Paths, cfg: dict, rid: str) -> dict:
             continue
         refs[k] = ref
         req = models.requirements(ref, paths, cfg)
-        row = {**role, "model_id": ref.id, "model_label": ref.label, "present": ref.present, "kind": ref.kind,
+        # razonamiento: el de la receta por defecto; encima, el del propio modelo (catálogo y lo que elija el usuario)
+        ctk = {**(role.get("chat_template_kwargs") or {}),
+               **(models.model_settings(cfg, ref).get("chat_template_kwargs") or {})}
+        row = {**role, "chat_template_kwargs": ctk, "chosen": k == "reviewer" and bool(chosen),
+               "model_id": ref.id, "model_label": ref.label, "present": ref.present, "kind": ref.kind,
                "size_hint": ref.size_hint, "ram_gb": _ram_need_gb(ref), "requirements": req,
                "experimental": bool(ref.meta.get("experimental")), "same_as_active": ref.id == active.id}
         roles[k] = row

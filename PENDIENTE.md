@@ -1,6 +1,21 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.x (hasta 2.7.9)
+## Hecho en 2.7.x y 2.8.0
+- **2.8.0 — modelo en la red de casa, revisor a elegir, contrato al día:**
+    - **El modelo en uso en la red de casa** (`webui/lan.py`, `docs/red-de-casa.md`): tarjeta «🌐 Modelo en la red de
+      casa» en el panel, con interruptor, aviso de peligro, tarjeta de red (ip / ifconfig / PowerShell) y clave
+      (`kasaii-…`, ver, copiar, cambiar) en `IA/webui/lan.json` (0600). Solo escucha en la IP elegida y solo
+      `/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` con `Authorization: Bearer`;
+      reenvía al motor (también por partes), lo despierta si duerme, mantiene KASAII encendido («KASAII sigue
+      encendido por la red de casa») y vuelve a abrirse si cambia la IP. La WebUI copia ahora también sus módulos
+      (`MODULES` en `kasaii/webui.py`) y `i18n_check` mira todos los `webui/*.py`.
+    - **🦅 Revisor en la lista de modelos** (y en la Tienda): uno solo, nunca el modelo en uso (botón desactivado), se
+      quita al pulsar «★ Usar» en él, aviso si es de la misma familia; `debate_reviewer` en la configuración.
+    - **Fallo de 2.7.9 arreglado:** las recetas fijaban `reasoning_effort: "medium"` para el revisor y tapaban el
+      «low» del catálogo. Ahora manda el nivel del propio modelo (el de su fila); las recetas ya no lo fijan.
+    - **Contrato:** «Novedades para los servidores (2.7.3 → 2.8.0)» con lo que tiene que hacer cada servidor y los
+      errores frecuentes vistos en las revisiones; «Red de casa» (los servidores siguen en `127.0.0.1`); requisito
+      explícito de escuchar solo en `127.0.0.1`.
 - **2.7.9 — el revisor de los debates vuelve a funcionar:**
     - Nemotron gastaba los 4096 tokens pensando y no escribía la revisión; la etiqueta decía «CAMBIOS» y el autor
       recibía una revisión vacía. El tope de llama.cpp (`reasoning_budget_tokens`) solo actúa si reconoce las marcas
@@ -289,22 +304,31 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
-- [ ] **Elegir el modelo revisor desde la lista de modelos.** Hoy el revisor de los debates está fijo en cada receta
-      (`reviewer.model` = Nemotron en `autor-revisor.json` y `abogado-del-diablo.json`). Propuesta:
-    - Junto a «★ Usar», un botón **«🦅 Revisor»** (mismo tamaño). El nombre vale para las dos recetas, porque en las
-      dos es el papel `reviewer`; el abogado del diablo es una receta, no otro papel.
-    - El modelo elegido se marca en su fila con un distintivo «🦅 Revisor» y un color propio, distinto del amarillo del
-      modelo en uso. Solo hay uno; pulsar el botón en otra fila lo cambia. En la fila elegida, el botón pasa a
-      «Quitar revisor» y se vuelve al de la receta.
-    - En la fila del modelo en uso, «🦅 Revisor» sale en gris y desactivado («es el modelo en uso»). Si se pulsa
-      «★ Usar» en el modelo que era revisor, deja de serlo y vuelve el de la receta, con un aviso.
-    - Se guarda en la configuración (`debate_reviewer` = alias) y sustituye a `reviewer.model` de todas las recetas.
-      Sin elegir, el de la receta, como ahora.
-    - Avisos sin bloquear: misma familia que el modelo en uso (p. ej. Maple-Preview y maple-pro: «comparten fallos,
-      mejor uno de otra familia»); poca RAM para los dos (se turnarán, más lento); modelo no descargado (se descarga
-      al usar el agente, como ahora).
-    - El interruptor «🥊 Agente revisor» y su comprobación inicial usan el revisor elegido.
-    - Candidato ya en el catálogo (2.7.9): Ternary Bonsai 2.5 27B (`roles: author, reviewer`).
+- [ ] **Ofrecer también servidores MCP elegidos a otros equipos de casa (LAN).** El modelo ya se ofrece (2.8.0,
+      `webui/lan.py`, ver `docs/red-de-casa.md`). Falta lo mismo para los servidores MCP, con el mismo diseño: KASAII
+      hace de puerta única (`http://<IP>:9999/mcp/<id>/…` → `127.0.0.1`), clave de red por servidor (distinta de la del
+      `.env`), interruptor «Ofrecer en la red» por servidor en la zona de servidores MCP (p. ej. Calculadora, Wikipedia y
+      Meteo sí, DOC no), reenvío de streamable-http/SSE y, si se ofrecen, los paneles `web_url` (rutas relativas). Ya
+      está anunciado en el contrato («Red de casa»).
+    - Para abrir la WebUI desde otro equipo: contraseña o PIN (hoy no tiene) y código QR con la dirección.
+    - Alternativa descartada: cada servidor escuchando en la IP de la red con su clave en su `.json`, y llama.cpp con
+      `--api-key` (obliga a cambiar todos los servidores; el modelo no respondería con el motor dormido).
+- [ ] **Próxima versión: DMG de macOS para Intel y Apple Silicon (serie M) en cada release.** Ya existe
+      `.github/workflows/packages.yml`, que hace `KASAII-macOS-arm64.dmg` (macos-14) y `KASAII-macOS-x64.dmg`
+      (macos-15-intel) con su propio Python (python-build-standalone), pero **solo a mano** (Run workflow) y sin probar.
+    - Pasar el trabajo `macos` a `release.yml` (o activar `push: tags` en `packages.yml`) para que los dos DMG se
+      publiquen en la misma Release que la AppImage y el instalador de Windows (`publish` tiene que esperar a `macos`).
+    - Comprobar que sigue existiendo la máquina `macos-15-intel` en GitHub Actions (Apple Silicon: `macos-14` o
+      posterior).
+    - Probar en un Mac de verdad, Intel y serie M: abrir el DMG y arrastrar a Aplicaciones, primer arranque sin firma
+      (desde macOS 15 Sequoia ya no vale clic derecho → «Abrir»: primer intento, luego Ajustes del Sistema →
+      Privacidad y seguridad → «Abrir igualmente» y contraseña; o `xattr -dr com.apple.quarantine`), asistente, descarga del motor (en serie M, con
+      Metal), Tienda, un servidor MCP, «Abrir KASAII al iniciar sesión» (LaunchAgent con la ruta de la .app) y
+      «⏻ Apagar».
+    - Firma «ad hoc» gratuita en el flujo (`codesign --force --deep -s - KASAII.app`): en Apple Silicon todo programa
+      tiene que llevar al menos esa firma para arrancar. No quita el aviso de Gatekeeper (eso es la firma de pago).
+    - Explicar en los README y en `docs/` el aviso de macOS la primera vez (app sin firmar), paso a paso con capturas. La firma y notarización
+      (Apple Developer Program, 99 USD/año) siguen aparte.
 - [ ] **Probar las herramientas bajo demanda con modelos reales** (Maple, Maple Pro, Bonsai): ¿llaman a
       `describe_tool` y `use_tool` sin liarse? ¿Usan la línea de servidores para ir directos? Comparar velocidad y
       calidad con «Todas siempre». Si un modelo no se entiende con ellas, poder fijar el modo por modelo en el catálogo.

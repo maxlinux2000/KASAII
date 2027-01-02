@@ -67,3 +67,14 @@ usuario van en `IA_DIR/debates/*.json` (una con el mismo `id` sustituye a la inc
 | `color` | fondo de la burbuja en tema claro y oscuro (`#RRGGBB`) |
 | `chat_template_kwargs` | se envían en cada petición de ese papel (p. ej. `reasoning_effort`) |
 | `rounds` | de 1 a 8 |
+
+## Elegir el revisor (KASAII 2.8.0)
+
+En la lista de modelos, el botón **🦅 Revisor** elige qué modelo revisa en los debates; sustituye al revisor de todas
+las recetas (`debate_reviewer` en la configuración). Solo puede haber uno y nunca el modelo en uso: en su fila el botón
+sale desactivado, y si pulsas «★ Usar» en el modelo revisor, vuelve el de cada receta. Si es de la misma familia que el
+modelo en uso (por ejemplo dos Maple), KASAII avisa: comparten fallos y un revisor de otra familia los detecta mejor.
+
+El nivel de razonamiento del revisor es el que elijas en la fila del modelo (por ejemplo «low» en Nemotron); el de la
+receta solo se usa si el modelo no tiene uno propio.
+

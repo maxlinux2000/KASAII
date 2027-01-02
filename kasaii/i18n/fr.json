@@ -413,5 +413,6 @@
  "✔ Terminado": "✔ Terminé",
  "❌ Valor no válido en {key}={v}": "❌ Valeur non valide dans {key}={v}",
  "❌ {config} no es JSON válido: {e}": "❌ {config} n'est pas un JSON valide : {e}",
- "{m} es el modelo en uso: elige otro antes de borrarlo.": "{m} est le modèle utilisé : choisissez-en un autre avant de le supprimer."
+ "{m} es el modelo en uso: elige otro antes de borrarlo.": "{m} est le modèle utilisé : choisissez-en un autre avant de le supprimer.",
+ "{m} es el modelo en uso: no puede ser también el revisor.": "{m} est le modèle en cours : il ne peut pas être aussi le relecteur."
 }

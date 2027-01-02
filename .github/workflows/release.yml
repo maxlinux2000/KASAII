@@ -23,7 +23,7 @@ jobs:
           test "v$v" = "$GITHUB_REF_NAME" || { echo "kasaii/__init__.py dice $v pero la etiqueta es $GITHUB_REF_NAME"; exit 1; }
       - name: Comprobaciones
         run: |
-          python3 -m py_compile kasaii/*.py webui/app.py tools/windows/KASAII.pyw
+          python3 -m py_compile kasaii/*.py webui/app.py webui/lan.py tools/windows/KASAII.pyw
           python3 -c "import json;[json.load(open(f)) for f in ('catalog.json','kasaii/catalog.json','kasaii/default_config.json')]"
           python3 tools/i18n_check.py      # falla si falta alguna traducción
       - name: Paquete

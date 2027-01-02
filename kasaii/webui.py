@@ -129,11 +129,17 @@ def check_python() -> None:
         raise KasaiiError(_('La WebUI necesita Python {v}.{v2} o superior (este es {v3}).', v=MIN_PY[0], v2=MIN_PY[1], v3=sys.version.split()[0]))
 
 
+MODULES = ("lan.py",)        # módulos de la WebUI además de app.py (se copian con ella a IA_DIR/webui)
+
+
 def same_files(paths: Paths, src: Path) -> bool:
-    """¿La WebUI instalada (app.py y traducciones) es idéntica a la de src?"""
+    """¿La WebUI instalada (app.py, sus módulos y traducciones) es idéntica a la de src?"""
     try:
         if (src / "app.py").read_bytes() != paths.webui_app.read_bytes():
             return False
+        for name in MODULES:
+            if (src / name).is_file() and (src / name).read_bytes() != (paths.webui / name).read_bytes():
+                return False
         for f in (src / "i18n").glob("*.json"):
             if f.read_bytes() != (paths.webui / "i18n" / f.name).read_bytes():
                 return False
@@ -162,6 +168,11 @@ def install(paths: Paths, rep: Reporter, src: Optional[Path] = None, force: bool
     paths.webui.mkdir(parents=True, exist_ok=True)
     if not (src / "app.py").resolve() == paths.webui_app.resolve():
         tmp = paths.webui / ".app.py.tmp"
+        for name in MODULES:               # antes que app.py: app.py los importa
+            if (src / name).is_file():
+                t2 = paths.webui / f".{name}.tmp"
+                shutil.copyfile(src / name, t2)
+                os.replace(t2, paths.webui / name)
         shutil.copyfile(src / "app.py", tmp)
         os.replace(tmp, paths.webui_app)
         if (src / "style.css").is_file() and not (paths.webui / "style.css").exists():

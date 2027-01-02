@@ -113,6 +113,9 @@ def _unjs(s: str) -> str:
 def webui_keys() -> set[str]:
     src = (ROOT / "webui" / "app.py").read_text(encoding="utf-8")
     keys = py_keys(src, ("_t",))
+    for f in sorted((ROOT / "webui").glob("*.py")):     # módulos de la WebUI (p. ej. lan.py)
+        if f.name != "app.py":
+            keys |= py_keys(f.read_text(encoding="utf-8"), ("_t",))
     start = src.index('HTML = r"""') + len('HTML = r"""')
     html = src[start:src.index('"""', start)]
     script_at = html.rindex("<script>")

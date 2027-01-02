@@ -1,6 +1,32 @@
 # KASAII — Contrato para servidores MCP
 
-Versión del 1 de enero de 2027 (KASAII 2.7.6). Este fichero es una copia del documento de trabajo del contrato.
+Versión del 2 de enero de 2027 (KASAII 2.8.0). Este fichero es una copia del documento de trabajo del contrato.
+
+## Novedades para los servidores (KASAII 2.7.3 → 2.8.0)
+
+Resumen de lo que ha cambiado, para actualizar un servidor sin errores. Todo es compatible hacia atrás: un servidor
+que cumplía el contrato de la 2.7.3 sigue funcionando. Lo marcado como **obligatorio** es para el catálogo.
+
+| Versión | Cambio | ¿Qué tiene que hacer el servidor? |
+| --- | --- | --- |
+| 2.7.3 | Alemán: cinco idiomas | **Obligatorio:** `name`, `summary`, textos de `kasaii.json`/`mcp.json` y README en es, en, fr, it y de (ver «Reglas de los cinco idiomas»). |
+| 2.7.6 | Descargas opcionales, `ram_gb` y `extract`; hasta 16 | Opcional. `"optional": true` para lo que no hace falta para funcionar (se ofrece con una casilla sin marcar); `extract` para `.tar.*`/`.zip` (sin `dest`, con `size` y `sha256`). Ver `downloads`. |
+| 2.7.6 | `uninstall_warning` en `kasaii.json` | Opcional. Texto por idioma que la Tienda enseña al desinstalar (claves, copias…). |
+| 2.7.6 | API local de chat, `keep_alive`, `KASAII_WEBUI_URL`, `run/webui.json` | Solo si el servidor pregunta a la IA (p. ej. Delta Chat). Decidir por `features` de `GET /api/meta`, nunca por la versión; ignorar lo que no conozca. Ver «API local de chat». |
+| 2.7.6 | `services` en `mcp.json` | Solo si ofrece una API a KASAII u otros módulos (p. ej. `translate`). Ver «Servicios para KASAII». |
+| 2.8.0 | El modelo en uso, en la red de casa | Nada. **Sigue escuchando solo en `127.0.0.1`.** Ver «Red de casa». |
+
+Errores que hemos visto al revisar servidores y que conviene evitar:
+
+- La etiqueta no coincide con `main`, o `"version"` de `kasaii.json` no coincide con la etiqueta (`v1.2.0` ↔ `"1.2.0"`).
+- Cambios hechos en `main` y no etiquetados: el catálogo instala la etiqueta, no `main`.
+- Textos de la tienda en cuatro idiomas (falta `de`) o README sin la barra de cinco banderas.
+- `mcp.json` escrito antes de abrir el puerto, sin escritura atómica (fichero temporal + `rename`) o perdiendo `enabled`.
+- Servidor escuchando en `0.0.0.0` o en la IP de la red: siempre `127.0.0.1` (también sus `llama-server` hijos).
+- El instalador descarga modelos cuando lo lanza KASAII (`KASAII=1`): van en `downloads`.
+- El instalador se niega a ejecutarse o falla como root sin explicarlo, o necesita `bash` cuando `sh` basta.
+- Un parámetro obligatorio que en realidad es opcional (p. ej. `query` cuando ya se da `path`): los modelos pequeños
+  llaman solo con lo que han visto en el resultado anterior.
 
 ## Contexto
 
@@ -15,6 +41,7 @@ Los servidores MCP se siguen desarrollando e instalando por separado: KASAII no 
 - [ ] Está instalado en `~/IA/MCP/<carpeta>/` (o `$IA_DIR/MCP/<carpeta>/`). KASAII no busca en ningún otro sitio.
 - [ ] Tiene un lanzador en la raíz de esa carpeta: `start-<nombre>.sh` para Linux/macOS y `start-<nombre>.bat` para Windows, o bien un `kasaii-launch.json`.
 - [ ] El lanzador ejecuta el servidor **en primer plano**: sin `&`, `nohup`, `setsid`, `start` ni demonios. En el `.sh` se usa `exec`.
+- [ ] Escucha solo en `127.0.0.1` (nunca `0.0.0.0` ni la IP de la red), igual que sus procesos hijos.
 - [ ] El servidor abre su puerto y **después** escribe `mcp.json` con la `url` real.
 - [ ] Al reescribir `mcp.json` conserva `enabled` y las claves que no conoce.
 - [ ] Termina limpio con SIGTERM (Linux/macOS) y tolera `taskkill /T /F` (Windows). Sus procesos hijos mueren con él.
@@ -654,6 +681,23 @@ Un servidor puede ofrecer una API a KASAII y a otros módulos y anunciarla en `m
 
 Servicios conocidos: `translate` v1 (mcp-translate). KASAII aún no lo usa por su cuenta: la traducción de avisos
 espera a que exista un canal de avisos, y la del chat, a las pruebas.
+
+## Red de casa (KASAII 2.8.0)
+
+KASAII puede ofrecer **el modelo en uso** a otros equipos de la red de casa: un interruptor en el panel abre
+`http://<IP de la tarjeta elegida>:<puerto de la WebUI>/v1/…` (API compatible con OpenAI: `/v1/models`,
+`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`), siempre con una clave
+(`Authorization: Bearer <clave>`). KASAII reenvía las peticiones al motor, lo despierta si duerme y se mantiene
+encendido mientras esté activado. En esa dirección no hay nada más: ni la WebUI ni los servidores MCP.
+
+Para los servidores MCP:
+
+- **Siguen escuchando solo en `127.0.0.1`**, igual que sus `llama-server` hijos. Nunca en `0.0.0.0` ni en la IP de
+  la red, aunque el usuario active el acceso por red.
+- Más adelante KASAII podrá ofrecer también servidores elegidos por el usuario a través de esa misma puerta (con
+  una clave de red por servidor, distinta de la del `.env`). Para estar listos sin tocar nada después: que su token
+  funcione (`auth` bearer), que sus paneles `web_url` usen rutas relativas (sin `/` al principio) y que no rechacen
+  peticiones por la cabecera `Host` si vienen de KASAII.
 
 ## Cómo comprobarlo con KASAII
 

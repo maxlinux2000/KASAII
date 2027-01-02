@@ -152,7 +152,9 @@ def _model_row(ref: models.ModelRef, active_id: str, paths: Paths, cfg: Optional
     row = {"id": ref.id, "kind": ref.kind, "label": ref.label, "alias": ref.alias, "notes": models.display_notes(ref.notes),
            "size_hint": ref.size_hint or (human_size(size) if size else ""), "present": ref.present,
            "partial": human_size(part.stat().st_size) if part.exists() else None,
-           "external": ref.url is None, "url": ref.url, "path": str(ref.path), "active": ref.id == active_id}
+           "external": ref.url is None, "url": ref.url, "path": str(ref.path), "active": ref.id == active_id,
+           "family": _family(ref),
+           "reviewer": cfg is not None and cfg.get("debate_reviewer") == ref.id and ref.id != active_id}
     if ref.kind == "maple" and cfg is not None:
         row["requirements"] = models.requirements(ref, paths, cfg)
     if ref.kind == "catalog" and cfg is not None:
@@ -166,6 +168,14 @@ def _model_row(ref: models.ModelRef, active_id: str, paths: Paths, cfg: Optional
                    settings={"context_size": ms.get("context_size"), "temperature": ms.get("temperature"),
                              "reasoning_effort": (ms.get("chat_template_kwargs") or {}).get("reasoning_effort")})
     return row
+
+
+def _family(ref) -> str:
+    """Familia del modelo, para avisar si autor y revisor son de la misma (comparten fallos)."""
+    if ref.kind == "maple":
+        return "maple"
+    fam = str(ref.meta.get("family") or "") if ref.kind == "catalog" else ""
+    return fam or ("maple" if ref.id.startswith("maple") else ref.id)
 
 
 _EDITABLE = {
@@ -498,7 +508,22 @@ def _route(method: str, path: str, query: dict, body: dict) -> dict:
         ref = models.ref_by_id(cfg, paths, body.get("id") or "")
         return _start_job(_('Descargar {label}', label=ref.label), lambda rep: models.ensure_model(ref, paths, rep))
 
+    if sub == "/reviewer":   # modelo revisor de los debates («🦅 Revisor»); id vacío = el de la receta
+        mid = body.get("id") or None
+        if mid:
+            ref = models.ref_by_id(cfg, paths, mid)
+            if ref.id == models.active_ref(cfg, paths, settings(cfg)).id:
+                raise KasaiiError(_("{m} es el modelo en uso: no puede ser también el revisor.", m=ref.label))
+            cfg["debate_reviewer"] = ref.id
+        else:
+            cfg.pop("debate_reviewer", None)
+        save_config(paths, cfg)
+        return {"ok": True, "reviewer": cfg.get("debate_reviewer")}
+
     if sub == "/model/use":
+        if cfg.get("debate_reviewer") and cfg["debate_reviewer"] == (body.get("id") or ""):
+            cfg.pop("debate_reviewer", None)   # el revisor pasa a ser el modelo en uso: vuelve el de la receta
+            save_config(paths, cfg)
         ref = models.set_active(cfg, paths, body.get("id") or "")
         running = server.status(paths, cfg)["running"]
         if ref.present and not running:
@@ -707,4 +732,8 @@ def debate_verdict(text: str) -> str:
 
 def chat_active():
     return session.chat_active()
+
+
+def set_keep_alive_extra(names: list) -> None:
+    session.set_keep_alive_extra(names)
 

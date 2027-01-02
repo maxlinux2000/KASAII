@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import lan   # noqa: E402 — webui/lan.py: el modelo en uso ofrecido en la red de casa
+
 APP_DIR = Path(__file__).resolve().parent
 
 
@@ -1915,6 +1917,10 @@ background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:
 .tb-table tr.active td code,.tb-table tr.active td .tb-hint,.tb-table tr.active td a{color:#fff}
 :root[data-theme=light] .tb-table tr.active td{background:#FFD84D;color:#141416}
 :root[data-theme=light] .tb-table tr.active td code,:root[data-theme=light] .tb-table tr.active td .tb-hint,:root[data-theme=light] .tb-table tr.active td a{color:#141416}
+.tb-table tr.reviewer td{background:rgba(205,120,40,.22)}
+.tb-table tr.reviewer td:first-child{box-shadow:inset 4px 0 0 #D9822B}
+.rv-badge{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:#D9822B;color:#fff;margin-left:6px;vertical-align:1px}
+.btn.rv-on{background:#D9822B;border-color:#D9822B;color:#fff}
 .st-card.active{background:#C4322A;border-color:#C4322A;color:#fff}
 .st-card.active .st-meta,.st-card.active .st-sum,.st-card.active .tb-hint,.st-card.active a{color:#fff}
 :root[data-theme=light] .st-card.active{background:#FFD84D;border-color:#E0B400;color:#141416}
@@ -2178,6 +2184,12 @@ font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-spac
               <label class="tb-hint" id="tb-autostart-l" style="display:none;align-items:center;gap:6px;cursor:pointer" title="Arranca KASAII y sus servidores MCP sin abrir el navegador; el modelo se carga con la primera pregunta. Útil para preguntar desde el móvil (Delta Chat)."><input type="checkbox" id="tb-autostart" onchange="admAutostart(this.checked)"> <span data-i18n>Abrir KASAII al iniciar sesión</span></label>
               <button type="button" class="btn danger sm" onclick="admShutdown()">⏻ Apagar KASAII</button>
             </div>
+          </div>
+          <div class="tb-card" id="tb-lan-card">
+            <h4>🌐 Modelo en la red de casa</h4>
+            <div class="tb-sub" style="margin-bottom:8px">Otros equipos de tu casa pueden usar el modelo en uso con cualquier programa compatible con la API de OpenAI (por ejemplo Open WebUI o un editor de código), con una clave. La WebUI y los servidores MCP siguen solo en este equipo.</div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px"><input type="checkbox" id="tb-lan-on" onchange="lanToggle(this.checked)"> <strong>Ofrecer el modelo en la red</strong></label>
+            <div id="tb-lan-body"></div>
           </div>
         </div>
       </div>
@@ -2923,10 +2935,11 @@ function admRender(){
     const b=[];
     if(!m.present&&m.url)b.push(`<button type="button" class="btn sm" onclick="${m.kind==='catalog'?'admPrepare':'admDownload'}(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
     if(!m.active)b.push(`<button type="button" class="btn sm${m.present?' primary':''}" onclick="admUse(${ja(m.id)})">${tr('★ Usar')}</button>`);
+    b.push(rvButton(m));
     if(m.present)b.push(`<button type="button" class="ibtn" title="${esc(tr('Analizar GGUF'))}" onclick="admInfo(${ja(m.id)})">ℹ</button>`);
     if(m.kind==='custom'||m.present||m.partial)b.push(`<button type="button" class="ibtn" title="${esc(m.kind==='custom'?tr('Quitar de la lista'):tr('Borrar el fichero'))}" onclick="admRemove(${ja(m.id)})">🗑</button>`);
     const extra=m.kind==='catalog'?modelExtra(m):'';
-    return `<tr class="${m.active?'active':''}"><td>${m.active?'★':''}</td><td>${m.icon?esc(m.icon)+' ':''}${esc(m.label)}${m.experimental?' <span class="badge setup">'+tr('🧪 experimental')+'</span>':''}</td><td><code>${esc(m.alias)}</code></td>
+    return `<tr class="${m.active?'active':m.reviewer?'reviewer':''}"><td>${m.active?'★':m.reviewer?'🦅':''}</td><td>${m.icon?esc(m.icon)+' ':''}${esc(m.label)}${m.experimental?' <span class="badge setup">'+tr('🧪 experimental')+'</span>':''}${m.reviewer?'<span class="rv-badge">'+tr('🦅 Revisor')+'</span>':''}</td><td><code>${esc(m.alias)}</code></td>
       <td>${esc(m.size_hint)}</td><td>${estado}</td><td class="nt">${esc(m.notes)}${extra}</td><td class="act">${b.join(' ')}</td></tr>`}).join('');
   // ajustes (no pisar lo que se está editando)
   if(!adm.dirty)admRenderSettings();
@@ -2953,6 +2966,7 @@ function admRender(){
   admRenderCatalog(st);
   renderPrograms(st.programs||[]);
   // sesión
+  if(!lanSt)lanLoad();
   const as=st.autostart||{};$('tb-autostart-l').style.display=as.supported?'inline-flex':'none';$('tb-autostart').checked=!!as.enabled;
   const se=st.session;$('tb-shortcuts').textContent=st.shortcuts?tr('Rehacer iconos'):tr('Crear iconos de escritorio y menú');
   $('tb-ses-t').innerHTML=(se.shutting_down?tr('Apagando…'):
@@ -3005,6 +3019,29 @@ function admRenderCatalog(st){
   // al abrir el panel, los «nuevos» dejan de serlo
   if(nNew&&state.open==='top'&&!adm.seenSent){adm.seenSent=true;setTimeout(()=>admPost('catalog/seen').catch(()=>{}),4000)}
 }
+/* 🌐 Modelo en la red de casa (webui/lan.py) */
+let lanSt=null;
+async function lanLoad(){try{lanSt=await api('/api/lan');lanRender()}catch(e){}}
+async function lanPost(b){try{const r=await fetch('/api/lan',{method:'POST',headers:{'Content-Type':'application/json','X-Kasaii-Admin':'1'},body:JSON.stringify(b)});
+  lanSt=await r.json();if(!r.ok)throw new Error(lanSt.error||r.status);lanRender()}catch(e){admErr(e);lanLoad()}}
+function lanToggle(on){
+  if(on&&!confirm(tr('Cualquier equipo de tu red que tenga la clave podrá usar el modelo. Es peligroso si tu red no es de confianza: una wifi compartida o sin contraseña, o un router con puertos abiertos a internet. La conexión no va cifrada. ¿Ofrecer el modelo en la red?'))){$('tb-lan-on').checked=false;return}
+  lanPost({enabled:on})}
+function lanRender(){const s=lanSt;if(!s)return;$('tb-lan-on').checked=!!s.enabled;
+  const its=s.interfaces||[];let h='';
+  if(!its.length)h+=`<div class="tb-sub">⚠ ${tr('No hay ninguna tarjeta de red conectada.')}</div>`;
+  else h+=`<div class="tb-sub" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${tr('Tarjeta de red:')} <select onchange="lanPost({iface:this.value})">`+
+    its.map(i=>`<option value="${esc(i.name==='?'?i.ip:i.name)}"${(s.iface===i.name||s.iface===i.ip)?' selected':''}>${esc(i.name==='?'?tr('principal'):i.name)} · ${esc(i.ip)}${i.primary?' ★':''}</option>`).join('')+'</select></div>';
+  if(s.enabled){
+    if(s.error)h+=`<div class="tb-sub" style="color:var(--bad,#c33);margin-top:6px">⚠ ${esc(s.error)}</div>`;
+    if(s.running)h+=`<div class="tb-sub" style="margin-top:8px">${tr('Dirección (base URL):')} <code>${esc(s.url)}</code> <button type="button" class="btn sm" onclick="navigator.clipboard.writeText(${ja(s.url)})">${tr('Copiar')}</button></div>`;
+    h+=`<div class="tb-sub" style="margin-top:6px">${tr('Clave (API key):')} <code id="tb-lan-key">${esc(s.key?'••••••••'+s.key.slice(-4):'—')}</code>
+      <button type="button" class="btn sm" onclick="const k=$('tb-lan-key');k.textContent=k.textContent.startsWith('•')?${ja(s.key)}:'••••••••'+${ja(s.key.slice(-4))}">${tr('Ver')}</button>
+      <button type="button" class="btn sm" onclick="navigator.clipboard.writeText(${ja(s.key)})">${tr('Copiar')}</button>
+      <button type="button" class="btn sm" onclick="if(confirm(tr('Los programas que usen la clave actual dejarán de funcionar hasta que pongas la nueva. ¿Cambiarla?')))lanPost({regenerate:true})">${tr('Cambiar clave')}</button></div>`;
+    h+=`<div class="tb-hint" style="margin-top:6px">${tr('Nombre del modelo: cualquiera (se usa siempre el modelo en uso). Si el motor está dormido, la primera petición lo despierta. Mientras esté activado, KASAII no se apaga al cerrar las pestañas.')}</div>`;
+    if(s.last)h+=`<div class="tb-hint">${tr('Última petición: {ip} · {n} en total',{ip:s.last.ip,n:s.requests})}</div>`;}
+  $('tb-lan-body').innerHTML=h}
 async function admAutostart(on){try{await admPost('autostart',{on})}catch(e){admErr(e)}admLoad()}
 async function admCatRefresh(){const b=$('tb-cat-refresh');b.disabled=true;b.textContent=tr('Comprobando…');
   try{await admPost('catalog/refresh');adm.seenSent=false}catch(e){admErr(e)}finally{b.disabled=false;b.textContent=tr('↻ Comprobar novedades');admLoad()}}
@@ -3048,7 +3085,18 @@ async function admSrv(a){
     $('tb-srv-t').textContent=a==='start'?tr('Arrancando…'):a==='stop'?tr('Deteniendo…'):tr('Reiniciando…');
     await admPost('server/'+a);setTimeout(admLoad,400)}catch(e){admErr(e);admLoad()}}
 async function admDownload(id){try{await admPost('model/download',{id})}catch(e){admErr(e)}}
-async function admUse(id){try{await admPost('model/use',{id});await admLoad();loadMeta().catch(()=>{})}catch(e){admErr(e)}}
+async function admUse(id){const m=(adm.st&&adm.st.models||[]).find(x=>x.id===id);
+  if(m&&m.reviewer)alert(tr('{m} era el revisor de los debates. Como pasa a ser el modelo en uso, el revisor vuelve a ser el de cada receta.',{m:m.label}));
+  try{await admPost('model/use',{id});await admLoad();loadMeta().catch(()=>{})}catch(e){admErr(e)}}
+/* 🦅 Revisor: el modelo que revisa en los debates (uno solo; nunca el modelo en uso) */
+function rvButton(m){
+  if(m.active)return `<button type="button" class="btn sm" disabled title="${esc(tr('Es el modelo en uso: el revisor tiene que ser otro.'))}">${tr('🦅 Revisor')}</button>`;
+  if(m.reviewer)return `<button type="button" class="btn sm rv-on" title="${esc(tr('Pulsa para volver al revisor de cada receta.'))}" onclick="admReviewer(null)">${tr('🦅 Quitar revisor')}</button>`;
+  return `<button type="button" class="btn sm" title="${esc(tr('Usar este modelo como revisor en los debates (agente revisor).'))}" onclick="admReviewer(${ja(m.id)})">${tr('🦅 Revisor')}</button>`}
+async function admReviewer(id){
+  if(id){const ms=adm.st&&adm.st.models||[],m=ms.find(x=>x.id===id),act=ms.find(x=>x.active);
+    if(m&&act&&m.family&&m.family===act.family&&!confirm(tr('{m} es de la misma familia que el modelo en uso ({a}): suelen compartir los mismos fallos, y un revisor de otra familia los detecta mejor. ¿Usarlo igualmente?',{m:m.label,a:act.label})))return;}
+  try{await admPost('reviewer',{id});await admLoad();if($('k-store').classList.contains('open'))storeRender()}catch(e){admErr(e)}}
 async function admInfo(id){try{const d=await api('/api/admin/model/info?id='+encodeURIComponent(id));alert(d.path+'\n\n'+d.summary)}catch(e){admErr(e)}}
 async function admRemove(id){
   const m=adm.st.models.find(x=>x.id===id);if(!m)return;
@@ -3078,7 +3126,7 @@ async function kBeat(){
   if(adm.off)return;
   try{const r=await fetch('/api/admin/heartbeat');if(!r.ok)throw 0;adm.beatFail=0;
     try{const j=await r.json(),k=(j&&j.keep_alive)||[],e=$('tb-head-keep');e.style.display=k.length?'':'none';
-      if(k.length)e.textContent='🔌 '+tr('KASAII sigue encendido por {s}',{s:k.join(', ')})}catch(e){}}
+      if(k.length)e.textContent='🔌 '+tr('KASAII sigue encendido por {s}',{s:k.map(x=>x==='la red de casa'?tr('la red de casa'):x).join(', ')})}catch(e){}}
   catch(e){if(++adm.beatFail>=2)kOff(tr('KASAII no responde: se ha apagado o se ha cerrado. Vuelve a abrirlo con su icono.'))}}
 adm.beatFail=0;setInterval(kBeat,30000);kBeat();
 async function admCancel(){try{await admPost('job/cancel')}catch(e){admErr(e)}}
@@ -3313,6 +3361,7 @@ function storeRender(){
 function modelCard(m){const r=reqText(m.requirements).map(esc).join('<br>');
   const b=[];if(!m.present)b.push(`<button type="button" class="btn primary sm" ${adm.jobRunning?'disabled':''} onclick="admPrepare(${ja(m.id)})">${tr('⬇ Descargar')}</button>`);
   else if(!m.active)b.push(`<button type="button" class="btn sm" onclick="admUse(${ja(m.id)})">${tr('★ Usar como principal')}</button>`);
+  b.push(rvButton(m));
   if(m.present)b.push(`<button type="button" class="btn sm" onclick="admRemove(${ja(m.id)})">${tr('🗑 Borrar el fichero')}</button>`);
   return `<div class="st-card${m.active?' active':''}" style="cursor:default"><div class="st-top"><span class="st-ico">${esc(m.icon||'🧠')}</span><div style="min-width:0"><div class="st-name">${m.active?'★ ':''}${esc(m.label)}</div><div class="st-meta">${esc(m.size_hint)}${m.quant?' · '+esc(m.quant):''}</div></div></div>
     <div>${m.experimental?'<span class="badge setup">'+tr('🧪 experimental')+'</span> ':''}${m.present?'<span class="badge ok">'+tr('✔ descargado')+'</span>':''}${(m.roles||[]).includes('reviewer')?' <span class="badge">'+tr('🥊 revisor')+'</span>':''}</div>
@@ -3711,6 +3760,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"servers": discover_mcp_servers(), "boot": BOOT_ID, "off": mcp_off_get()}); return
         if path == "/api/chat/settings":
             self._json(200, chat_settings_get()); return
+        if path == "/api/lan":
+            self._json(200, lan.status()); return
         self._json(404, {"error": "not found"})
 
     def do_PUT(self):
@@ -3761,6 +3812,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "invalid json"}); return
             code, obj = mod.handle("POST", path, parse_qs(parsed.query), body if isinstance(body, dict) else {})
             self._json(code, obj); return
+        if path == "/api/lan":   # ofrecer el modelo en uso en la red de casa (solo desde este equipo)
+            if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
+                self._json(403, {"error": "forbidden"}); return
+            try:
+                body = json.loads(raw.decode() or "{}")
+                cur = lan.load()
+                if isinstance(body.get("iface"), str):
+                    cur["iface"] = body["iface"][:80]
+                if "enabled" in body:
+                    cur["enabled"] = bool(body["enabled"])
+                if body.get("regenerate") or (cur["enabled"] and not cur["key"]):
+                    cur["key"] = lan.new_key()
+                if cur["enabled"] and not cur["iface"]:
+                    its = lan.interfaces()
+                    cur["iface"] = its[0]["name"] if its else ""
+                lan.save(cur)
+                self._json(200, lan.apply()); return
+            except (ValueError, TypeError, OSError) as e:
+                self._json(400, {"error": str(e)}); return
         if path == "/api/chat/settings":
             if "1" not in (self.headers.get("X-Kasaii-Admin"), self.headers.get("X-Maple-Admin")):
                 self._json(403, {"error": "forbidden"}); return
@@ -3906,6 +3976,10 @@ def main():
     for a in mcp_apps(probe=False):
         print(f"  App MCP:   {a['display_name']} → {a['web_url']}")
     write_run_info()
+    lan.setup(DATA_DIR, PORT, engine_url, admin_api, print, _t)
+    if lan.load()["enabled"]:
+        threading.Thread(target=lan.apply, daemon=True).start()
+    lan.watch()
     mod = admin_api()
     if mod:   # sesión: arranca motor y MCP, vigila la inactividad y sabe apagarlo todo
         mod.session_boot(lambda: threading.Thread(target=httpd.shutdown, daemon=True).start())

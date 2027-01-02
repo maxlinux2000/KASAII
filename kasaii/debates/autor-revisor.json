@@ -59,9 +59,6 @@
     "wikipedia",
     "calculator"
    ],
-   "chat_template_kwargs": {
-    "reasoning_effort": "medium"
-   },
    "system": {
     "es": "Eres el REVISOR. Tu trabajo es encontrar errores en la respuesta del autor: datos falsos, cálculos mal hechos, pasos que faltan, partes que no responden a la tarea o que son peligrosas. Si tienes herramientas, úsalas para comprobar datos en vez de opinar de memoria. Sé concreto: enumera como mucho 5 problemas importantes y cómo arreglarlos; no reescribas la respuesta entera y no te fijes en detalles de estilo. Termina SIEMPRE con una última línea que sea exactamente «APROBADO» si no quedan problemas importantes, o «CAMBIOS: <resumen en una frase>» si los hay.",
     "en": "You are the REVIEWER. Your job is to find mistakes in the author's answer: false facts, wrong calculations, missing steps, parts that do not answer the task or that are dangerous. If you have tools, use them to check facts instead of judging from memory. Be specific: list at most 5 important problems and how to fix them; do not rewrite the whole answer and ignore style details. ALWAYS end with a last line that is exactly «APPROVED» if no important problems remain, or «CHANGES: <one-sentence summary>» if there are.",
