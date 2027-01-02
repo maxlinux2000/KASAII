@@ -1,6 +1,6 @@
 # Pendiente para la próxima versión de KASAII
 
-## Hecho en 2.7.x (hasta 2.7.7)
+## Hecho en 2.7.x (hasta 2.7.8)
 - **Catálogo 01-01-2027:** mcp-translate v1.0.4 (🔤, «Extra») y mcp-deltachat v1.4.0 (💬, «Extra», carpeta
   `DeltaChat`, `needs_setup`). Revisados: etiqueta = `main` = `kasaii.json`, cinco idiomas, instalación y arranque con
   KASAII, descargas (Delta Chat: voz opcional con `extract`), servicio `translate` probado desde KASAII.
@@ -275,6 +275,32 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
   caracteres (lo que ve el modelo sigue en 12 000).
 
 ## Pendiente
+- [ ] **Debate: el revisor piensa hasta agotar los tokens y no escribe nada (fallo).** Visto el 01-01 con Nemotron 3.5
+      Lightning como revisor: 4096 tokens (el máximo por respuesta), todo «Pensamientos», ninguna crítica. Aun así:
+      la etiqueta dice «CAMBIOS» (se pone siempre que no haya «APROBADO») y el autor recibe «Revisión recibida:» vacío
+      más la orden de corregir, así que intenta adivinar qué cambiar. El tope de razonamiento de 2.7.5
+      (máx. tokens − 1024) no cortó a Nemotron. Arreglo (`debate_stream` en `webui/app.py`):
+    - Crítica vacía → repetir el turno del revisor una vez con menos razonamiento; si sigue vacía, terminar el debate
+      con la respuesta del autor y el aviso «el revisor no llegó a responder». Nunca pasar al autor una revisión vacía.
+    - Veredicto «SIN RESPUESTA» (no «CAMBIOS») cuando el revisor no ha escrito nada; traducido a los 5 idiomas.
+    - Averiguar por qué `reasoning_budget_tokens` no limita a Nemotron (¿su plantilla razona de otra forma?, ¿el
+      segundo motor no lo admite?); si no se puede limitar, dar al revisor más `max_tokens` que al autor.
+    - No pasar al autor los pensamientos del revisor (largos y cambiantes; confunden a un modelo pequeño).
+- [ ] **Elegir el modelo revisor desde la lista de modelos.** Hoy el revisor de los debates está fijo en cada receta
+      (`reviewer.model` = Nemotron en `autor-revisor.json` y `abogado-del-diablo.json`). Propuesta:
+    - Junto a «★ Usar», un botón **«🦅 Revisor»** (mismo tamaño). El nombre vale para las dos recetas, porque en las
+      dos es el papel `reviewer`; el abogado del diablo es una receta, no otro papel.
+    - El modelo elegido se marca en su fila con un distintivo «🦅 Revisor» y un color propio, distinto del amarillo del
+      modelo en uso. Solo hay uno; pulsar el botón en otra fila lo cambia. En la fila elegida, el botón pasa a
+      «Quitar revisor» y se vuelve al de la receta.
+    - En la fila del modelo en uso, «🦅 Revisor» sale en gris y desactivado («es el modelo en uso»). Si se pulsa
+      «★ Usar» en el modelo que era revisor, deja de serlo y vuelve el de la receta, con un aviso.
+    - Se guarda en la configuración (`debate_reviewer` = alias) y sustituye a `reviewer.model` de todas las recetas.
+      Sin elegir, el de la receta, como ahora.
+    - Avisos sin bloquear: misma familia que el modelo en uso (p. ej. Maple-Preview y maple-pro: «comparten fallos,
+      mejor uno de otra familia»); poca RAM para los dos (se turnarán, más lento); modelo no descargado (se descarga
+      al usar el agente, como ahora).
+    - El interruptor «🥊 Agente revisor» y su comprobación inicial usan el revisor elegido.
 - [ ] **Probar las herramientas bajo demanda con modelos reales** (Maple, Maple Pro, Bonsai): ¿llaman a
       `describe_tool` y `use_tool` sin liarse? ¿Usan la línea de servidores para ir directos? Comparar velocidad y
       calidad con «Todas siempre». Si un modelo no se entiende con ellas, poder fijar el modo por modelo en el catálogo.
@@ -306,8 +332,16 @@ Sin el plugin, el chat funciona igual. Va por fases; la 1 mejora KASAII aunque n
 - [x] mcp-rag: añadir a `tesseract` y `ocrmypdf` en su `kasaii.json` un `check` y los nombres de paquete (hecho en v0.20.x, con los paquetes de idioma)
       (`"apt": ["tesseract-ocr"]`, `"apt": ["ocrmypdf"]`) y enlaces de descarga, para que KASAII pueda instalarlos.
 - [ ] Probar Ternary Bonsai 1.7B, 4B y 8B en equipos modestos de verdad (velocidad, si responde bien en español, herramientas).
-- [ ] Más modelos en el catálogo si hacen falta (p. ej. Bonsai 2.5 27B Q2_0 como revisor para equipos con GPU o
-      Apple Silicon; Qwen3-Coder 30B-A3B para una receta de revisión de código).
+- [ ] **Añadir Ternary Bonsai 2.5 27B al catálogo** ([PrismML](https://prismml.com/news/bonsai-2-5-27b),
+      24-11-2026; base Qwen3.8 27B; Apache-2.0; [colección en Hugging Face](https://huggingface.co/collections/prism-ml/bonsai-25-27b)).
+    - Fichero `Q2_0` (7,67 GB), que funciona con el llama.cpp oficial (b11556 o posterior). El `PTQ1_0` (5,99 GB)
+      necesita el llama.cpp de PrismML: sigue en «Modelos a vigilar».
+    - Pensado sobre todo como **revisor** (o autor) en el debate: es lento en equipos sin gráfica, pero en el bucle
+      Autor–Revisor importa más la calidad que la velocidad. Encaja con el botón «🦅 Revisor» de la lista de modelos.
+    - Antes de añadirlo: comprobar el sha256 y el tamaño exactos, la RAM real (estimación: unos 10–12 GB con contexto),
+      el contexto recomendado, la velocidad en CPU y si hace falta `--reasoning-budget` como los otros Bonsai.
+    - En el catálogo como «experimental» (no en el asistente de instalación), con el aviso de RAM.
+- [ ] Más modelos en el catálogo si hacen falta (p. ej. Qwen3-Coder 30B-A3B para una receta de revisión de código).
 - [ ] Modelos a vigilar (revisados el 22-12-2026; ahora no funcionan con el llama.cpp oficial):
   - **TernaryNet/T-Inkling2-Mini-GGUF**: interesante. 7,78 GB en un solo fichero, llamadas a herramientas, Apache-2.0
     (+ política de uso de Thinking Machines), 82,9 de media frente a 84,7 del original. Necesita la versión modificada
